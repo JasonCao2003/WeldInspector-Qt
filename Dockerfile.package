@@ -1,0 +1,137 @@
+# Linux 发布包构建镜像。
+#
+# 为什么必须在容器里构建：
+#   Arch 等滚动发行版的 glibc 太新，编出来的二进制在 Ubuntu 20.04 上会
+#   直接报 "GLIBC_2.xx not found"。这里用 Ubuntu 20.04（glibc 2.31）作为
+#   基线，产出的绿色包可在 20.04 / 22.04 及更新系统上运行。
+#
+# 为什么自己装 Qt：
+#   Ubuntu 20.04 源里没有 Qt6；22.04 的 Qt6 只有 6.2，不满足项目
+#   find_package(Qt6 6.5 REQUIRED)。用 aqtinstall 拉 Qt 官方预编译包，
+#   它基于较老的 glibc，可移植性好，且版本可控。
+#
+# 用法见 scripts/package-linux-docker.sh。
+
+FROM ubuntu:20.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV LANG=C.UTF-8
+
+# 版本集中在这里，升级只改这一处。
+ARG QT_VERSION=6.5.3
+ARG ORT_VERSION=1.20.1
+
+ENV QT_VERSION=${QT_VERSION}
+ENV ORT_VERSION=${ORT_VERSION}
+ENV QT_DIR=/opt/Qt/${QT_VERSION}/gcc_64
+ENV ORT_DIR=/opt/onnxruntime
+
+# ---------------------------------------------------------------------------
+# 构建依赖
+#
+# ⚠️ 用 for 循环包住 apt：构建机网络（代理 / 镜像）抖动很常见，
+#    失败一次就整个镜像构建重来代价太大。循环里每次都 apt-get update，
+#    因为上一轮可能删掉了 lists。
+#
+# 末尾的 dpkg -s 是哨兵：确认关键依赖真的装上了。
+# ⚠️ 不要在 RUN 的续行中间插注释行 —— Dockerfile 解析器对
+#    「续行 + 注释」的处理容易踩坑，注释一律放在指令外面。
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    for _attempt in 1 2 3 4 5; do \
+        apt-get update \
+        && apt-get -o Acquire::Retries=10 \
+                  -o Acquire::http::Timeout=60 \
+                  install -y --no-install-recommends \
+               build-essential \
+               ninja-build \
+               pkg-config \
+               patchelf \
+               ca-certificates \
+               curl \
+               wget \
+               git \
+               python3 \
+               python3-dev \
+               python3-pip \
+               libzstd-dev \
+               libgl1-mesa-dev \
+               libglu1-mesa-dev \
+               libsqlite3-dev \
+               libtiff-dev \
+               libgdcm-dev \
+               nlohmann-json3-dev \
+               libxkbcommon-dev \
+               libxkbcommon-x11-dev \
+               libxcb1-dev \
+               libxcb-cursor-dev \
+               libxcb-icccm4-dev \
+               libxcb-image0-dev \
+               libxcb-keysyms1-dev \
+               libxcb-randr0-dev \
+               libxcb-render-util0-dev \
+               libxcb-shape0-dev \
+               libxcb-sync-dev \
+               libxcb-xfixes0-dev \
+               libxcb-xinerama0-dev \
+               libxcb-xkb-dev \
+               libdbus-1-dev \
+               libfontconfig1-dev \
+               libfreetype6-dev \
+               libwayland-dev \
+        && break \
+        || { echo "==> apt 第 ${_attempt} 次失败，清理后重试"; rm -rf /var/lib/apt/lists/*; sleep 10; }; \
+    done; \
+    rm -rf /var/lib/apt/lists/*; \
+    dpkg -s libgdcm-dev libtiff-dev libsqlite3-dev ninja-build patchelf >/dev/null
+
+# CMake：focal 自带 3.16，项目要求 >= 3.21（file(GET_RUNTIME_DEPENDENCIES)）。
+# 钉在 3.x：Qt 6.5.3 的 CMake 包没在 CMake 4 的策略下验证过，避免踩坑。
+# aqtinstall 的 pyzstd 依赖在 cp38 上要源码编译，所以 apt 里装了 python3-dev。
+RUN pip3 install --no-cache-dir --retries 10 --timeout 60 "cmake>=3.27,<4" "aqtinstall>=3.1"
+
+# ---------------------------------------------------------------------------
+# Qt 6（官方预编译包）
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    for _attempt in 1 2 3 4 5; do \
+        aqt install-qt linux desktop "${QT_VERSION}" gcc_64 -O /opt/Qt --timeout 120 \
+        && break \
+        || { echo "==> aqt 第 ${_attempt} 次失败，重试"; rm -rf /opt/Qt; sleep 10; }; \
+    done; \
+    test -x "${QT_DIR}/bin/qmake"; \
+    "${QT_DIR}/bin/qmake" -query QT_VERSION
+
+# ---------------------------------------------------------------------------
+# ONNX Runtime（manylinux 预编译，glibc 基线很老，安全）
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    wget --tries=5 --timeout=60 -q -O /tmp/ort.tgz \
+        "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"; \
+    mkdir -p "${ORT_DIR}"; \
+    tar -xzf /tmp/ort.tgz -C "${ORT_DIR}" --strip-components=1; \
+    rm -f /tmp/ort.tgz; \
+    test -f "${ORT_DIR}/include/onnxruntime_cxx_api.h"; \
+    test -f "${ORT_DIR}/lib/libonnxruntime.so"
+
+# ---------------------------------------------------------------------------
+# 让 ldconfig 认识 Qt / ONNX Runtime 的库目录。
+#
+# 目的：file(GET_RUNTIME_DEPENDENCIES) 在 Linux 上只有当依赖**落到
+# DIRECTORIES 兜底**（而不是 RUNPATH / ldconfig）时才发警告。Qt 和 ORT 装在
+# /opt 下、不在标准搜索路径里，于是每个 Qt/ORT 依赖都会刷一条
+# "Dependency ... found in search directory" —— 一屏上百行，会把真正的问题淹掉。
+# 注册进 ldconfig 后它们走「标准路径」解析，警告消失。
+#
+# 只影响构建镜像，与随包产物的运行方式无关（产物靠 RPATH / 启动脚本）。
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    echo "${QT_DIR}/lib"  > /etc/ld.so.conf.d/weld-qt.conf; \
+    echo "${ORT_DIR}/lib" > /etc/ld.so.conf.d/weld-ort.conf; \
+    ldconfig
+
+WORKDIR /src
+
+# 由 scripts/package-linux-docker.sh 挂载源码后执行。
+ENTRYPOINT ["/src/scripts/package-linux-in-docker.sh"]
+CMD ["/src", "/out", "/build"]

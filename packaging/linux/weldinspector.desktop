@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=焊缝智能评片系统
+Name[en]=Weld Inspector
+GenericName=焊缝缺陷评片
+Comment=单机版焊缝智能评片系统
+Comment[en]=Standalone weld radiograph inspection system
+Exec=weldinspector
+Icon=weldinspector
+Terminal=false
+Categories=Graphics;Science;Engineering;
+StartupNotify=true
+StartupWMClass=weldinspector

@@ -1,0 +1,39 @@
+// 由 CMake 用 configure_file 生成；不要手工编辑本文件。
+// 作用：给 exe 挂上图标 + 版本信息（资源管理器「属性 → 详细信息」里能看到）。
+//
+// 写 UTF-8：configure_file 输出的是不带 BOM 的 UTF-8，
+// 用 #pragma code_page(65001) 告诉 rc.exe 按 UTF-8 解析中文字符串。
+#pragma code_page(65001)
+
+#include <windows.h>
+
+IDI_ICON1 ICON "@WELD_ICON_FILE@"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION    @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+FILEFLAGS      0x0L
+FILEOS         VOS_NT_WINDOWS32
+FILETYPE       VFT_APP
+FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "WeldInspector"
+            VALUE "FileDescription",  "焊缝智能评片系统（单机版）"
+            VALUE "FileVersion",      "@PROJECT_VERSION@"
+            VALUE "InternalName",     "weldinspector"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 WeldInspector"
+            VALUE "OriginalFilename", "weldinspector.exe"
+            VALUE "ProductName",      "焊缝智能评片系统"
+            VALUE "ProductVersion",   "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END

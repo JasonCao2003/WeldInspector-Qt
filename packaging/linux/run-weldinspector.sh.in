@@ -1,0 +1,22 @@
+#!/bin/sh
+# 焊缝智能评片系统 —— 绿色包启动脚本（由 cmake 生成）。
+#
+# 作用：把随包的运行库与 Qt 插件挂到搜索路径上，然后拉起界面。
+#
+# 直接执行 bin/weldinspector 通常也可以（构建时写了 RPATH 并放了 qt.conf），
+# 但用本脚本最稳，尤其是没有 patchelf 的构建产物。
+#
+# 传参原样透传，例如：  ./启动焊缝智能评片系统.sh --selftest
+
+self_dir=$(cd "$(dirname "$0")" && pwd)
+
+LD_LIBRARY_PATH="$self_dir/@CMAKE_INSTALL_LIBDIR@${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+
+QT_PLUGIN_PATH="$self_dir/@CMAKE_INSTALL_LIBDIR@/qt6/plugins"
+export QT_PLUGIN_PATH
+
+QT_QPA_PLATFORM_PLUGIN_PATH="$QT_PLUGIN_PATH/platforms"
+export QT_QPA_PLATFORM_PLUGIN_PATH
+
+exec "$self_dir/@CMAKE_INSTALL_BINDIR@/weldinspector" "$@"

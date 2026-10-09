@@ -1,0 +1,80 @@
+# ── 构建产物 ─────────────────────────────────────────────
+# 一个仓库内的所有构建目录（build/、build2/、build-*/、build/windows/ …）
+build/
+build[0-9]*/
+build-*/
+cmake-build-*/
+
+# CMake / CPack 生成物（万一在源码树里冒出来）
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CPackConfig.cmake
+CPackSourceConfig.cmake
+CTestTestfile.cmake
+Makefile
+install_manifest.txt
+*.cmake.stamp
+
+# 打包产物
+dist/
+package/
+linux-package-out/
+*.tar.gz
+*.tar.bz2
+*.zip
+*.deb
+*.rpm
+*.AppImage
+*.exe
+*.msi
+
+# ── 编译中间产物 ─────────────────────────────────────────
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.pdb
+*.ilk
+*.exp
+
+# ── Qt / 翻译 ────────────────────────────────────────────
+# .ts 是源文件（含译文）必须入库；.qm 是 lrelease 构建产物，运行时从
+# build/translations/ 读取，不入库。
+*.qm
+*.qmlc
+*.jsc
+*_autogen/
+
+# ── 第三方依赖与本机资源 ─────────────────────────────────
+# third_party/ 放的是本机预编译的 onnxruntime/Qt 等，不入库。
+third_party/
+models/
+gold/
+data/
+*.onnx
+*.dcm
+
+# ── 运行时产生 ───────────────────────────────────────────
+*.log
+*.db
+*.sqlite
+*.sqlite3
+core
+core.[0-9]*
+*.dmp
+
+# ── 编辑器 / 系统 ────────────────────────────────────────
+.idea/
+.vscode/*
+!.vscode/c_cpp_properties.json
+!.vscode/settings.json
+*.user
+*.user.*
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,13 @@
+# 构建上下文里不需要的东西。
+# Dockerfile.package 没有任何 COPY，构建时源码是挂载进去的，
+# 这里只是避免把构建产物 / 缓存打进上下文。
+build/
+build-*/
+dist/
+third_party/
+docs/
+.git/
+.gitignore
+*.tar.gz
+*.zip
+*.onnx

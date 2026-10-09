@@ -1,0 +1,908 @@
+#include "ui/pages/settings_page.h"
+
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <QDesktopServices>
+#include <QDir>
+#include <QDirIterator>
+#include <QMap>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHeaderView>
+#include <QHash>
+#include <QKeySequence>
+#include <QSet>
+#include <QFont>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QTableWidget>
+#include <QTableWidgetItem>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#include "app/config.h"
+#include "app/logging.h"
+#include "app/paths.h"
+#include "core/infer.h"
+#include "core/rules.h"
+#include "db/database.h"
+#include "db/repository.h"
+#include "dr/ui/Theme.h"
+#include "ui/shortcut_manager.h"
+#include "ui/main_window.h"
+#include "ui/table_utils.h"
+
+namespace weld {
+namespace {
+
+constexpr const char* kLogger = "weldinspector.ui.settings";
+
+QString formatBytes(qint64 bytes) {
+    if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < 1024 * 1024) return QStringLiteral("%1 KB").arg(double(bytes) / 1024.0, 0, 'f', 1);
+    if (bytes < 1024LL * 1024 * 1024)
+        return QStringLiteral("%1 MB").arg(double(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+    return QStringLiteral("%1 GB").arg(double(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+}
+
+/// 目录占用（递归）。
+qint64 directorySize(const QString& path) {
+    qint64 total = 0;
+    QDirIterator it(path, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) total += QFileInfo(it.next()).size();
+    return total;
+}
+
+}  // namespace
+
+SettingsPage::SettingsPage(MainWindow* mainWindow)
+    : QWidget(mainWindow), mw_(mainWindow) {
+    db_ = &mw_->db();
+    repo_ = &mw_->repo();
+    buildUi();
+    reload();
+}
+
+void SettingsPage::buildUi() {
+    auto* outer = new QVBoxLayout(this);
+    auto* scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    auto* content = new QWidget(scroll);
+    auto* layout = new QVBoxLayout(content);
+    scroll->setWidget(content);
+    outer->addWidget(scroll);
+
+    // ---- 运行参数 ----
+    auto* runtimeBox = new QGroupBox(QStringLiteral("运行参数"), content);
+    auto* runtimeForm = new QFormLayout(runtimeBox);
+    editOperator_ = new QLineEdit(runtimeBox);
+    runtimeForm->addRow(QStringLiteral("默认操作人"), editOperator_);
+
+    spinConf_ = new QDoubleSpinBox(runtimeBox);
+    spinConf_->setRange(0.01, 1.0);
+    spinConf_->setSingleStep(0.05);
+    spinConf_->setDecimals(2);
+    runtimeForm->addRow(QStringLiteral("默认置信度"), spinConf_);
+
+    comboSourceType_ = new QComboBox(runtimeBox);
+    comboSourceType_->setEditable(true);
+    comboSourceType_->addItems(sourceTypes());
+    runtimeForm->addRow(QStringLiteral("默认来源"), comboSourceType_);
+
+    comboImageType_ = new QComboBox(runtimeBox);
+    comboImageType_->addItems(imageTypes());
+    runtimeForm->addRow(QStringLiteral("默认影像类型"), comboImageType_);
+
+    comboStandard_ = new QComboBox(runtimeBox);
+    runtimeForm->addRow(QStringLiteral("默认标准"), comboStandard_);
+
+    comboSettings_ = new QComboBox(runtimeBox);
+    runtimeForm->addRow(QStringLiteral("默认评定配置"), comboSettings_);
+
+    auto* saveButton = new QPushButton(QStringLiteral("保存"), runtimeBox);
+    connect(saveButton, &QPushButton::clicked, this, &SettingsPage::onSaveRuntime);
+    runtimeForm->addRow(QString(), saveButton);
+    layout->addWidget(runtimeBox);
+
+    // ---- 模型管理 ----
+    auto* modelBox = new QGroupBox(QStringLiteral("模型管理"), content);
+    auto* modelLayout = new QVBoxLayout(modelBox);
+    tableModels_ = new QTableWidget(0, 5, modelBox);
+    tableModels_->setHorizontalHeaderLabels({QStringLiteral("模型名"), QStringLiteral("版本"),
+                                             QStringLiteral("ONNX 路径"), QStringLiteral("类别数"),
+                                             QStringLiteral("当前")});
+    tableModels_->verticalHeader()->setVisible(false);
+    tableModels_->setSelectionBehavior(QAbstractItemView::SelectionBehavior::SelectRows);
+    tableModels_->setSelectionMode(QAbstractItemView::SelectionMode::SingleSelection);
+    tableModels_->setEditTriggers(QAbstractItemView::EditTrigger::NoEditTriggers);
+    modelLayout->addWidget(tableModels_);
+
+    auto* modelButtons = new QHBoxLayout();
+    auto* importButton = new QPushButton(QStringLiteral("导入 ONNX"), modelBox);
+    auto* reloadButton = new QPushButton(QStringLiteral("重新加载"), modelBox);
+    auto* activateButton = new QPushButton(QStringLiteral("设为当前"), modelBox);
+    auto* deleteButton = new QPushButton(QStringLiteral("删除"), modelBox);
+    connect(importButton, &QPushButton::clicked, this, &SettingsPage::onImportModel);
+    connect(reloadButton, &QPushButton::clicked, this, &SettingsPage::onReloadModel);
+    connect(activateButton, &QPushButton::clicked, this, &SettingsPage::onSetActiveModel);
+    connect(deleteButton, &QPushButton::clicked, this, &SettingsPage::onDeleteModel);
+    modelButtons->addWidget(importButton);
+    modelButtons->addWidget(reloadButton);
+    modelButtons->addWidget(activateButton);
+    modelButtons->addWidget(deleteButton);
+    modelButtons->addStretch(1);
+    modelLayout->addLayout(modelButtons);
+    layout->addWidget(modelBox);
+
+    // ---- 缺陷类别 ----
+    auto* classBox = new QGroupBox(QStringLiteral("缺陷类别"), content);
+    auto* classLayout = new QVBoxLayout(classBox);
+    tableDefectClasses_ = new QTableWidget(0, 4, classBox);
+    tableDefectClasses_->setHorizontalHeaderLabels({QStringLiteral("名称（不可改）"),
+                                                    QStringLiteral("编码"),
+                                                    QStringLiteral("形状"),
+                                                    QStringLiteral("缺省严重度")});
+    tableDefectClasses_->verticalHeader()->setVisible(false);
+    tableDefectClasses_->setEditTriggers(QAbstractItemView::EditTrigger::NoEditTriggers);
+    classLayout->addWidget(tableDefectClasses_);
+    auto* classButton = new QPushButton(QStringLiteral("编辑选中类别"), classBox);
+    connect(classButton, &QPushButton::clicked, this, &SettingsPage::onEditDefectClass);
+    classLayout->addWidget(classButton);
+    layout->addWidget(classBox);
+
+    // ---- 评定配置与判据 ----
+    auto* ruleBox = new QGroupBox(QStringLiteral("评定配置与判据"), content);
+    auto* ruleLayout = new QVBoxLayout(ruleBox);
+    auto* settingRow = new QHBoxLayout();
+    settingRow->addWidget(new QLabel(QStringLiteral("评定配置"), ruleBox));
+    comboEvaluationSetting_ = new QComboBox(ruleBox);
+    connect(comboEvaluationSetting_, &QComboBox::currentIndexChanged, this,
+            &SettingsPage::reloadRules);
+    settingRow->addWidget(comboEvaluationSetting_, 1);
+    auto* addSetting = new QPushButton(QStringLiteral("新增"), ruleBox);
+    auto* delSetting = new QPushButton(QStringLiteral("删除"), ruleBox);
+    connect(addSetting, &QPushButton::clicked, this, &SettingsPage::onAddEvaluationSetting);
+    connect(delSetting, &QPushButton::clicked, this, &SettingsPage::onDeleteEvaluationSetting);
+    settingRow->addWidget(addSetting);
+    settingRow->addWidget(delSetting);
+    ruleLayout->addLayout(settingRow);
+
+    tableRules_ = new QTableWidget(0, 6, ruleBox);
+    tableRules_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("指标"),
+                                            QStringLiteral("比较"), QStringLiteral("阈值"),
+                                            QStringLiteral("严重度"), QStringLiteral("超标")});
+    tableRules_->verticalHeader()->setVisible(false);
+    tableRules_->setEditTriggers(QAbstractItemView::EditTrigger::NoEditTriggers);
+    ruleLayout->addWidget(tableRules_);
+    auto* ruleButtons = new QHBoxLayout();
+    auto* addRule = new QPushButton(QStringLiteral("新增判据"), ruleBox);
+    auto* delRule = new QPushButton(QStringLiteral("删除判据"), ruleBox);
+    connect(addRule, &QPushButton::clicked, this, &SettingsPage::onAddRule);
+    connect(delRule, &QPushButton::clicked, this, &SettingsPage::onDeleteRule);
+    ruleButtons->addWidget(addRule);
+    ruleButtons->addWidget(delRule);
+    ruleButtons->addStretch(1);
+    ruleLayout->addLayout(ruleButtons);
+    layout->addWidget(ruleBox);
+
+    // ---- 快捷键 ----
+    auto* shortcutBox = new QGroupBox(QStringLiteral("快捷键"), content);
+    auto* shortcutLayout = new QVBoxLayout(shortcutBox);
+    auto* shortcutHint = new QLabel(
+        QStringLiteral("双击「快捷键」列可直接录制新按键；选中后按 Delete 清除绑定。\n"
+                       "Esc、空格、方向键等被保留为系统的退路，不允许改动。"),
+        shortcutBox);
+    shortcutHint->setWordWrap(true);
+    shortcutLayout->addWidget(shortcutHint);
+
+    tableShortcuts_ = new QTableWidget(0, 2, shortcutBox);
+    tableShortcuts_->setHorizontalHeaderLabels({QStringLiteral("功能"), QStringLiteral("快捷键")});
+    tableShortcuts_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    tableShortcuts_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    tableShortcuts_->verticalHeader()->setVisible(false);
+    tableShortcuts_->setMinimumHeight(260);
+    shortcutLayout->addWidget(tableShortcuts_);
+
+    labelShortcutStatus_ = new QLabel(shortcutBox);
+    labelShortcutStatus_->setWordWrap(true);
+    shortcutLayout->addWidget(labelShortcutStatus_);
+
+    auto* shortcutButtons = new QHBoxLayout;
+    auto* resetShortcuts = new QPushButton(QStringLiteral("恢复全部默认"), shortcutBox);
+    connect(resetShortcuts, &QPushButton::clicked, this, &SettingsPage::onResetShortcuts);
+    shortcutButtons->addWidget(resetShortcuts);
+    shortcutButtons->addStretch(1);
+    shortcutLayout->addLayout(shortcutButtons);
+    layout->addWidget(shortcutBox);
+
+    // ---- 数据 ----
+    auto* dataBox = new QGroupBox(QStringLiteral("数据"), content);
+    auto* dataLayout = new QVBoxLayout(dataBox);
+    labelStats_ = new QLabel(dataBox);
+    labelStats_->setTextInteractionFlags(Qt::TextInteractionFlag::TextSelectableByMouse);
+    dataLayout->addWidget(labelStats_);
+    auto* openData = new QPushButton(QStringLiteral("打开数据目录"), dataBox);
+    connect(openData, &QPushButton::clicked, this, &SettingsPage::onOpenDataDir);
+    dataLayout->addWidget(openData);
+    layout->addWidget(dataBox);
+
+    layout->addStretch(1);
+}
+
+void SettingsPage::reload() {
+    reloadRuntime();
+    reloadShortcuts();
+    reloadModels();
+    reloadDefectClasses();
+    reloadEvaluationSettings();
+    reloadRules();
+    reloadDataStats();
+}
+
+// ---- 运行参数 ----------------------------------------------------------
+
+void SettingsPage::reloadRuntime() {
+    editOperator_->setText(db_->getSetting(QString::fromLatin1(kKeyOperator)).toString());
+    spinConf_->setValue(db_->getSetting(QString::fromLatin1(kKeyConfThreshold), 0.25).toDouble());
+
+    const QString source = db_->getSetting(QString::fromLatin1(kKeySourceType)).toString();
+    const int sourceIndex = comboSourceType_->findText(source);
+    if (sourceIndex >= 0)
+        comboSourceType_->setCurrentIndex(sourceIndex);
+    else
+        comboSourceType_->setCurrentText(source);
+
+    const QString imageType = db_->getSetting(QString::fromLatin1(kKeyImageType)).toString();
+    const int typeIndex = comboImageType_->findText(imageType);
+    if (typeIndex >= 0) comboImageType_->setCurrentIndex(typeIndex);
+
+    // 标准 / 评定配置下拉
+    const QString wantedStandard = db_->getSetting(QString::fromLatin1(kKeyStandardNo)).toString();
+    comboStandard_->clear();
+    comboStandard_->addItem(QStringLiteral("（不指定）"), QString());
+    for (const QVariantMap& standard : repo_->listStandards()) {
+        comboStandard_->addItem(
+            QStringLiteral("%1 %2")
+                .arg(standard.value(QStringLiteral("standard_no")).toString(),
+                     standard.value(QStringLiteral("standard_name")).toString()),
+            standard.value(QStringLiteral("standard_no")).toString());
+    }
+    const int standardIndex = comboStandard_->findData(wantedStandard);
+    if (standardIndex >= 0) comboStandard_->setCurrentIndex(standardIndex);
+
+    const qint64 wantedSettings = db_->getSetting(QString::fromLatin1(kKeySettingsId), 0).toLongLong();
+    comboSettings_->clear();
+    comboSettings_->addItem(QStringLiteral("（不指定）"), QVariant());
+    for (const QVariantMap& setting : repo_->listSettings())
+        comboSettings_->addItem(
+            QStringLiteral("%1 - %2")
+                .arg(setting.value(QStringLiteral("evaluation_level")).toString(),
+                     setting.value(QStringLiteral("exposure_method")).toString()),
+            setting.value(QStringLiteral("id")));
+    const int settingsIndex = comboSettings_->findData(QVariant(wantedSettings));
+    if (settingsIndex >= 0) comboSettings_->setCurrentIndex(settingsIndex);
+}
+
+void SettingsPage::onSaveRuntime() {
+    db_->setSetting(QString::fromLatin1(kKeyOperator), editOperator_->text().trimmed());
+    db_->setSetting(QString::fromLatin1(kKeyConfThreshold), spinConf_->value());
+    db_->setSetting(QString::fromLatin1(kKeySourceType), comboSourceType_->currentText().trimmed());
+    db_->setSetting(QString::fromLatin1(kKeyImageType), comboImageType_->currentText());
+    db_->setSetting(QString::fromLatin1(kKeyStandardNo), comboStandard_->currentData().toString());
+    const QVariant settingsId = comboSettings_->currentData();
+    db_->setSetting(QString::fromLatin1(kKeySettingsId),
+                    settingsId.isValid() && !settingsId.toString().isEmpty()
+                        ? settingsId.toLongLong()
+                        : 0);
+
+    Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
+                           QStringLiteral("保存运行参数 操作人=%1 阈值=%2")
+                               .arg(editOperator_->text().trimmed())
+                               .arg(spinConf_->value(), 0, 'f', 2));
+    QMessageBox::information(this, QStringLiteral("已保存"), QStringLiteral("运行参数已保存。"));
+}
+
+// ---- 模型管理 ----------------------------------------------------------
+
+void SettingsPage::reloadModels() {
+    const QVector<QVariantMap> models = repo_->listModels();
+    tableModels_->setRowCount(models.size());
+    for (int row = 0; row < models.size(); ++row) {
+        const QVariantMap& model = models.at(row);
+        const bool active = model.value(QStringLiteral("is_active")).toInt() == 1;
+        auto makeItem = [active](const QString& text) -> QTableWidgetItem* {
+            auto* item = new QTableWidgetItem(text);
+            if (active) {
+                item->setForeground(QBrush(QColor(QStringLiteral("#67c23a"))));
+                QFont font = item->font();
+                font.setBold(true);
+                item->setFont(font);
+            }
+            return item;
+        };
+        tableModels_->setItem(row, 0, makeItem(model.value(QStringLiteral("model_name")).toString()));
+        tableModels_->setItem(row, 1, makeItem(model.value(QStringLiteral("version")).toString()));
+        tableModels_->setItem(row, 2, makeItem(model.value(QStringLiteral("onnx_path")).toString()));
+        tableModels_->setItem(row, 3, makeItem(QString::number(model.value(QStringLiteral("class_names")).toStringList().size())));
+        tableModels_->setItem(row, 4, makeItem(active ? QStringLiteral("✓") : QString()));
+    }
+    fitColumns(tableModels_, {2.0, 1.0, 2.6, 0.9, 0.7}, 60);
+}
+
+void SettingsPage::onImportModel() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择 ONNX 模型"), mw_->paths().modelsDir,
+        QStringLiteral("ONNX (*.onnx)"));
+    if (path.isEmpty()) return;
+
+    // 复制进 models/ —— 程序目录可能是只读的（Program Files / /opt）。
+    QDir().mkpath(mw_->paths().modelsDir);
+    const QString target =
+        mw_->paths().modelsDir + QLatin1Char('/') + QFileInfo(path).fileName();
+    if (QFileInfo(target) != QFileInfo(path)) {
+        if (QFile::exists(target) && !QFile::remove(target)) {
+            QMessageBox::critical(this, QStringLiteral("导入失败"),
+                                  QStringLiteral("无法覆盖 %1").arg(target));
+            return;
+        }
+        if (!QFile::copy(path, target)) {
+            QMessageBox::critical(this, QStringLiteral("导入失败"),
+                                  QStringLiteral("复制到 models/ 失败。"));
+            return;
+        }
+    }
+
+    // sidecar（.json 类别名）必须一起复制，否则推理结果是未知类别。
+    const QString sourceSidecar =
+        QFileInfo(path).absolutePath() + QLatin1Char('/') +
+        QFileInfo(path).completeBaseName() + QStringLiteral(".json");
+    const QString targetSidecar =
+        mw_->paths().modelsDir + QLatin1Char('/') +
+        QFileInfo(target).completeBaseName() + QStringLiteral(".json");
+    if (QFileInfo::exists(sourceSidecar) && !QFileInfo::exists(targetSidecar))
+        QFile::copy(sourceSidecar, targetSidecar);
+
+    QStringList classNames;
+    {
+        QFile sidecar(targetSidecar);
+        if (sidecar.open(QIODevice::ReadOnly)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(sidecar.readAll());
+            for (const QJsonValue& value :
+                 doc.object().value(QStringLiteral("class_names")).toArray())
+                classNames << value.toString();
+        }
+    }
+    if (classNames.isEmpty()) {
+        QMessageBox::warning(
+            this, QStringLiteral("缺少类别名"),
+            QStringLiteral("没有找到 %1.json sidecar，推理结果会是未知类别。"
+                           "请用 scripts/export_onnx.py 重新导出模型。")
+                .arg(QFileInfo(target).completeBaseName()));
+    }
+
+    try {
+        const qint64 modelId = repo_->registerModel(
+            QFileInfo(target).completeBaseName(), QStringLiteral("1.0.0"),
+            QFileInfo(target).fileName(), classNames, QString(), 0.25, 0.45, 0.001, 100,
+            std::nullopt, /*isActive=*/true);
+        repo_->setActiveModel(modelId);
+        db_->setSetting(QString::fromLatin1(kKeyOnnxPath), QFileInfo(target).fileName());
+        repo_->syncDefectClasses(classNames);
+    } catch (const std::exception& error) {
+        QMessageBox::critical(this, QStringLiteral("导入失败"),
+                              QString::fromUtf8(error.what()));
+        return;
+    }
+
+    // 热加载：装完就能用，不必重启。
+    QString message;
+    if (mw_->loadDetector(target, &message)) {
+        QMessageBox::information(this, QStringLiteral("导入成功"),
+                                 QStringLiteral("模型已导入并加载（%1 个类别）。").arg(classNames.size()));
+    } else {
+        QMessageBox::warning(this, QStringLiteral("导入成功但加载失败"), message);
+    }
+    reloadModels();
+}
+
+void SettingsPage::onReloadModel() {
+    if (!mw_->isModelReady()) {
+        QMessageBox::warning(this, QStringLiteral("无模型"), QStringLiteral("当前没有已加载的模型。"));
+        return;
+    }
+    QString message;
+    if (mw_->loadDetector(mw_->detector()->onnxPath(), &message))
+        QMessageBox::information(this, QStringLiteral("重新加载"), message);
+    else
+        QMessageBox::critical(this, QStringLiteral("重新加载失败"), message);
+}
+
+void SettingsPage::onSetActiveModel() {
+    const int row = tableModels_->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一个模型。"));
+        return;
+    }
+    const QString name = tableModels_->item(row, 0)->text();
+    const QString version = tableModels_->item(row, 1)->text();
+    for (const QVariantMap& model : repo_->listModels()) {
+        if (model.value(QStringLiteral("model_name")).toString() == name &&
+            model.value(QStringLiteral("version")).toString() == version) {
+            repo_->setActiveModel(model.value(QStringLiteral("model_id")).toLongLong());
+            break;
+        }
+    }
+    reloadModels();
+}
+
+void SettingsPage::onDeleteModel() {
+    const int row = tableModels_->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一个模型。"));
+        return;
+    }
+    if (QMessageBox::question(this, QStringLiteral("确认删除"),
+                              QStringLiteral("从注册表删除该模型？磁盘上的 .onnx 不会被删除。")) !=
+        QMessageBox::StandardButton::Yes)
+        return;
+
+    const QString name = tableModels_->item(row, 0)->text();
+    const QString version = tableModels_->item(row, 1)->text();
+    for (const QVariantMap& model : repo_->listModels()) {
+        if (model.value(QStringLiteral("model_name")).toString() == name &&
+            model.value(QStringLiteral("version")).toString() == version) {
+            repo_->deleteModel(model.value(QStringLiteral("model_id")).toLongLong());
+            break;
+        }
+    }
+    reloadModels();
+}
+
+// ---- 缺陷类别 ----------------------------------------------------------
+
+void SettingsPage::reloadDefectClasses() {
+    const QVector<QVariantMap> classes = repo_->listDefectClasses(/*onlyEnabled=*/false);
+    tableDefectClasses_->setRowCount(classes.size());
+    for (int row = 0; row < classes.size(); ++row) {
+        const QVariantMap& entry = classes.at(row);
+        // name 是**不可改**的：它必须与模型 class_names 逐字一致，
+        // 推理结果就是靠名字反查 class_id 的。
+        auto* nameItem = new QTableWidgetItem(entry.value(QStringLiteral("name")).toString());
+        nameItem->setFlags(nameItem->flags() & ~Qt::ItemFlag::ItemIsEditable);
+        tableDefectClasses_->setItem(row, 0, nameItem);
+        tableDefectClasses_->setItem(
+            row, 1, new QTableWidgetItem(entry.value(QStringLiteral("code")).toString()));
+        tableDefectClasses_->setItem(
+            row, 2,
+            new QTableWidgetItem(shapeLabel(entry.value(QStringLiteral("shape_type")).toString())));
+        const QVariant severity = entry.value(QStringLiteral("severity_default"));
+        tableDefectClasses_->setItem(
+            row, 3, new QTableWidgetItem(severity.isValid() && !severity.isNull()
+                                              ? QString::number(severity.toInt())
+                                              : QStringLiteral("-")));
+    }
+    fitColumns(tableDefectClasses_, {2.4, 1.2, 1.0, 1.0}, 60);
+}
+
+void SettingsPage::onEditDefectClass() {
+    const int row = tableDefectClasses_->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一个类别。"));
+        return;
+    }
+    const QVector<QVariantMap> classes = repo_->listDefectClasses(false);
+    if (row >= classes.size()) return;
+    const QVariantMap entry = classes.at(row);
+
+    // name 不可改：它必须与模型逐字一致，改了就反查不到 class_id。
+    bool ok = false;
+    const QString code = QInputDialog::getText(
+        this, QStringLiteral("编辑缺陷类别"),
+        QStringLiteral("名称：%1\n编码：").arg(entry.value(QStringLiteral("name")).toString()),
+        QLineEdit::Normal, entry.value(QStringLiteral("code")).toString(), &ok);
+    if (!ok || code.isEmpty()) return;
+
+    const QStringList shapes = {QString::fromLatin1(kShapePoint),
+                                QString::fromLatin1(kShapeLine),
+                                QString::fromLatin1(kShapeArea)};
+    // getItem 的「当前项」是**索引**，不是文本。
+    const QString currentShape = entry.value(QStringLiteral("shape_type")).toString();
+    const int currentShapeIndex = qMax(0, shapes.indexOf(currentShape));
+    const QString shape = QInputDialog::getItem(
+        this, QStringLiteral("形状"),
+        QStringLiteral("选择形状类型（决定用长度还是面积作主要度量）"), shapes,
+        currentShapeIndex, /*editable=*/false, &ok);
+    if (!ok) return;
+
+    const int severity = QInputDialog::getInt(this, QStringLiteral("缺省严重度"),
+                                              QStringLiteral("缺省严重度（1 最严重，0 表示不定级）"),
+                                              entry.value(QStringLiteral("severity_default")).isValid()
+                                                  ? entry.value(QStringLiteral("severity_default")).toInt()
+                                                  : 0,
+                                              0, 4);
+    if (severity == 0) {
+        QMessageBox::information(
+            this, QStringLiteral("未改动"),
+            QStringLiteral("缺省严重度不能为 0 —— 0 会被当成「1 级（最严重）」。"
+                           "留空请直接取消。"));
+        return;
+    }
+
+    try {
+        repo_->updateDefectClass(entry.value(QStringLiteral("class_id")).toLongLong(),
+                                 QVariantMap{{QStringLiteral("code"), code},
+                                             {QStringLiteral("shape_type"), shape},
+                                             {QStringLiteral("severity_default"), severity}});
+    } catch (const std::exception& error) {
+        QMessageBox::critical(this, QStringLiteral("保存失败"), QString::fromUtf8(error.what()));
+        return;
+    }
+    reloadDefectClasses();
+}
+
+// ---- 评定配置与判据 --------------------------------------------------
+
+void SettingsPage::reloadEvaluationSettings() {
+    const qint64 previous = comboEvaluationSetting_->currentData().toLongLong();
+    const QVector<QVariantMap> settings = repo_->listSettings();
+    comboEvaluationSetting_->clear();
+    for (const QVariantMap& setting : settings) {
+        comboEvaluationSetting_->addItem(
+            QStringLiteral("%1 - %2 - %3")
+                .arg(setting.value(QStringLiteral("evaluation_level")).toString(),
+                     setting.value(QStringLiteral("exposure_method")).toString(),
+                     setting.value(QStringLiteral("workpiece_type")).toString()),
+            setting.value(QStringLiteral("id")));
+    }
+    const int index = comboEvaluationSetting_->findData(QVariant(previous));
+    if (index >= 0) comboEvaluationSetting_->setCurrentIndex(index);
+}
+
+void SettingsPage::reloadRules() {
+    const qint64 settingsId = comboEvaluationSetting_->currentData().toLongLong();
+    // listRules() 返回数据库行（QVariantMap），不是强类型的 Rule ——
+    // 强类型只给 judgeImage 用。界面这里按列名取值即可。
+    const QVector<QVariantMap> rules = settingsId > 0 ? repo_->listRules(settingsId)
+                                                       : QVector<QVariantMap>();
+
+    QHash<qint64, QString> classNames;
+    for (const QVariantMap& entry : repo_->listDefectClasses(false))
+        classNames.insert(entry.value(QStringLiteral("class_id")).toLongLong(),
+                          entry.value(QStringLiteral("name")).toString());
+
+    tableRules_->setRowCount(rules.size());
+    for (int row = 0; row < rules.size(); ++row) {
+        const QVariantMap& rule = rules.at(row);
+        // class_id 为空 ⇒ 该判据适用于全部类别（不是「类别 0」）。
+        const QVariant classId = rule.value(QStringLiteral("class_id"));
+        const QString classLabel =
+            classId.isValid() && !classId.isNull()
+                ? classNames.value(classId.toLongLong(),
+                                   QStringLiteral("#%1").arg(classId.toLongLong()))
+                : QStringLiteral("（全部）");
+        const QVariant severity = rule.value(QStringLiteral("severity_level"));
+        tableRules_->setItem(row, 0, new QTableWidgetItem(classLabel));
+        tableRules_->setItem(row, 1,
+                             new QTableWidgetItem(metricLabel(rule.value(QStringLiteral("metric")).toString())));
+        tableRules_->setItem(row, 2,
+                             new QTableWidgetItem(rule.value(QStringLiteral("operator")).toString()));
+        tableRules_->setItem(row, 3,
+                             new QTableWidgetItem(QString::number(rule.value(QStringLiteral("threshold")).toDouble())));
+        tableRules_->setItem(row, 4,
+                             new QTableWidgetItem(severity.isValid() && !severity.isNull()
+                                                      ? QString::number(severity.toInt())
+                                                      : QStringLiteral("-")));
+        tableRules_->setItem(row, 5,
+                             new QTableWidgetItem(rule.value(QStringLiteral("is_over_limit")).toInt() != 0
+                                                      ? QStringLiteral("是")
+                                                      : QStringLiteral("否")));
+    }
+    fitColumns(tableRules_, {1.6, 1.2, 0.8, 1.0, 0.8, 0.8}, 60);
+}
+
+void SettingsPage::onAddEvaluationSetting() {
+    bool ok = false;
+    const QString level = QInputDialog::getItem(
+        this, QStringLiteral("新增评定配置"), QStringLiteral("评定级别"),
+        {QStringLiteral("Ⅰ级"), QStringLiteral("Ⅱ级"), QStringLiteral("Ⅲ级")},
+        /*current=*/0, /*editable=*/false, &ok);
+    if (!ok) return;
+
+    const QString exposure = QInputDialog::getItem(
+        this, QStringLiteral("新增评定配置"), QStringLiteral("透照方式"),
+        {QStringLiteral("单壁单影"), QStringLiteral("双壁单影"), QStringLiteral("双壁双影")},
+        /*current=*/0, /*editable=*/false, &ok);
+    if (!ok) return;
+
+    try {
+        repo_->saveSettings(QVariantMap{{QStringLiteral("evaluation_level"), level},
+                                       {QStringLiteral("exposure_method"), exposure},
+                                       {QStringLiteral("workpiece_type"),
+                                        QStringLiteral("管道环焊缝")},
+                                       {QStringLiteral("material"), QStringLiteral("碳钢")},
+                                       {QStringLiteral("standard_no"),
+                                        QStringLiteral("SY/T 4109-2020")},
+                                       {QStringLiteral("is_active"), 1}});
+    } catch (const std::exception& error) {
+        QMessageBox::critical(this, QStringLiteral("新增失败"), QString::fromUtf8(error.what()));
+        return;
+    }
+    reloadEvaluationSettings();
+}
+
+void SettingsPage::onDeleteEvaluationSetting() {
+    const qint64 settingsId = comboEvaluationSetting_->currentData().toLongLong();
+    if (settingsId <= 0) return;
+    if (QMessageBox::question(this, QStringLiteral("确认删除"),
+                              QStringLiteral("删除该评定配置？它名下的判据会一并删除"
+                                             "（schema 里有 ON DELETE CASCADE）。")) !=
+        QMessageBox::StandardButton::Yes)
+        return;
+    try {
+        repo_->deleteSettings(settingsId);
+    } catch (const std::exception& error) {
+        QMessageBox::critical(this, QStringLiteral("删除失败"), QString::fromUtf8(error.what()));
+        return;
+    }
+    reloadEvaluationSettings();
+}
+
+void SettingsPage::onAddRule() {
+    const qint64 settingsId = comboEvaluationSetting_->currentData().toLongLong();
+    if (settingsId <= 0) {
+        QMessageBox::information(this, QStringLiteral("提示"),
+                                 QStringLiteral("请先选择一份评定配置。"));
+        return;
+    }
+    bool ok = false;
+    const QString metric = QInputDialog::getItem(
+        this, QStringLiteral("新增判据"), QStringLiteral("指标"), allMetrics(),
+        /*current=*/allMetrics().indexOf(QString::fromLatin1(kMetricLength)),
+        /*editable=*/false, &ok);
+    if (!ok || metric.isEmpty()) return;
+
+    const QString op = QInputDialog::getItem(
+        this, QStringLiteral("新增判据"), QStringLiteral("比较符"),
+        {QStringLiteral(">"), QStringLiteral(">="), QStringLiteral("<"), QStringLiteral("<=")},
+        /*current=*/0, /*editable=*/false, &ok);
+    if (!ok) return;
+
+    const double threshold =
+        QInputDialog::getDouble(this, QStringLiteral("新增判据"), QStringLiteral("阈值"),
+                                0.0, 0.0, 1e9, 3, &ok);
+    if (!ok) return;
+
+    const int severity = QInputDialog::getInt(
+        this, QStringLiteral("新增判据"),
+        QStringLiteral("命中后的严重度（1 最严重，0 表示未定级）"), 4, 0, 4, 1, &ok);
+    if (!ok) return;
+    if (severity == 0) {
+        QMessageBox::information(
+            this, QStringLiteral("未添加"),
+            QStringLiteral("严重度不能为 0 —— 0 会被当成「1 级（最严重）」。"));
+        return;
+    }
+
+    try {
+        repo_->saveRule(QVariantMap{{QStringLiteral("settings_id"), settingsId},
+                                    {QStringLiteral("class_id"), QVariant()},
+                                    {QStringLiteral("metric"), metric},
+                                    {QStringLiteral("operator"), op},
+                                    {QStringLiteral("threshold"), threshold},
+                                    {QStringLiteral("severity_level"), severity},
+                                    {QStringLiteral("is_over_limit"), 1}});
+    } catch (const std::exception& error) {
+        QMessageBox::critical(this, QStringLiteral("新增失败"), QString::fromUtf8(error.what()));
+        return;
+    }
+    reloadRules();
+}
+
+void SettingsPage::onDeleteRule() {
+    const int row = tableRules_->currentRow();
+    // ⚠️ Repository::listRules() 返回 QVector<QVariantMap>（数据库行），
+    //    不是 QVector<Rule> —— 强类型版本只给 judgeImage 用。
+    const qint64 currentSettings = comboEvaluationSetting_->currentData().toLongLong();
+    const QVector<QVariantMap> rules = currentSettings > 0
+                                           ? repo_->listRules(currentSettings)
+                                           : QVector<QVariantMap>();
+    if (row < 0 || row >= rules.size()) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一条判据。"));
+        return;
+    }
+    try {
+        repo_->deleteRule(rules.at(row).value(QStringLiteral("rule_id")).toLongLong());
+    } catch (const std::exception& error) {
+        QMessageBox::critical(this, QStringLiteral("删除失败"), QString::fromUtf8(error.what()));
+        return;
+    }
+    reloadRules();
+}
+
+// ---- 数据 -------------------------------------------------------------
+
+void SettingsPage::reloadShortcuts() {
+    if (tableShortcuts_ == nullptr || mw_ == nullptr || mw_->shortcuts() == nullptr) return;
+    ShortcutManager* manager = mw_->shortcuts();
+
+    // ⚠️ 重建前先清空。不清的话每 reload 一次行数就翻一倍。
+    tableShortcuts_->setRowCount(0);
+    const QStringList ids = manager->actionIds();
+    tableShortcuts_->setRowCount(ids.size());
+
+    for (int row = 0; row < ids.size(); ++row) {
+        const QString id = ids.at(row);
+
+        auto* nameItem = new QTableWidgetItem(manager->displayName(id));
+        nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
+        nameItem->setData(Qt::UserRole, id);
+        tableShortcuts_->setItem(row, 0, nameItem);
+
+        auto* sequenceItem = new QTableWidgetItem(
+            manager->current(id).toString(QKeySequence::NativeText));
+        const bool editable = manager->isCustomizable(id);
+        if (editable) {
+            // 只在可编辑的单元格上挂提示，免得用户录半天才发现不让改。
+            sequenceItem->setFlags((sequenceItem->flags() & ~Qt::ItemIsEditable) |
+                                   Qt::ItemIsEditable);
+        } else {
+            sequenceItem->setFlags(sequenceItem->flags() & ~Qt::ItemIsEditable);
+            sequenceItem->setToolTip(QStringLiteral("该按键被保留，不允许改动"));
+            sequenceItem->setForeground(QColor(dr::Theme::Dark::kDisabled));
+            nameItem->setForeground(QColor(dr::Theme::Dark::kDisabled));
+        }
+        tableShortcuts_->setItem(row, 1, sequenceItem);
+        // 记下出厂默认，冲突提示里要显示「默认是哪个键」。
+        sequenceItem->setData(Qt::UserRole,
+                              manager->defaultSequence(id).toString(QKeySequence::NativeText));
+    }
+
+    connect(tableShortcuts_, &QTableWidget::cellChanged, this,
+            &SettingsPage::onShortcutEdited, Qt::UniqueConnection);
+    refreshShortcutConflicts();
+}
+
+void SettingsPage::onShortcutEdited() {
+    if (tableShortcuts_ == nullptr || mw_ == nullptr || mw_->shortcuts() == nullptr) return;
+    ShortcutManager* manager = mw_->shortcuts();
+
+    // ⚠️ 录制期间 tableShortcuts_ 也会被改写，cellChanged 会递归进来。
+    //    用 blockSignals 掐断，否则会在写第一列时就触发一次无意义的
+    //    全表回写。
+    tableShortcuts_->blockSignals(true);
+    for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
+        QTableWidgetItem* nameItem = tableShortcuts_->item(row, 0);
+        QTableWidgetItem* sequenceItem = tableShortcuts_->item(row, 1);
+        if (nameItem == nullptr || sequenceItem == nullptr) continue;
+        const QString id = nameItem->data(Qt::UserRole).toString();
+        const QKeySequence sequence =
+            QKeySequence::fromString(sequenceItem->text(), QKeySequence::NativeText);
+        manager->setSequence(id, sequence);
+    }
+    tableShortcuts_->blockSignals(false);
+
+    manager->save();
+    refreshShortcutConflicts();
+}
+
+void SettingsPage::onResetShortcuts() {
+    if (mw_ == nullptr || mw_->shortcuts() == nullptr) return;
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("恢复默认快捷键"),
+        QStringLiteral("将把全部快捷键恢复为出厂设置。\n确定继续？"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) return;
+
+    mw_->shortcuts()->resetToDefaults();
+    mw_->shortcuts()->save();
+    reloadShortcuts();
+}
+
+int SettingsPage::refreshShortcutConflicts() {
+    if (labelShortcutStatus_ == nullptr || tableShortcuts_ == nullptr || mw_ == nullptr ||
+        mw_->shortcuts() == nullptr) {
+        return 0;
+    }
+    ShortcutManager* manager = mw_->shortcuts();
+    const QHash<QString, QStringList> conflicts = manager->conflicts();
+
+    // 先清掉上一次的高亮，否则冲突修好之后红色还留着。
+    for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
+        if (QTableWidgetItem* item = tableShortcuts_->item(row, 1)) {
+            item->setBackground(QBrush());
+            item->setToolTip(item->text());
+        }
+        if (QTableWidgetItem* item = tableShortcuts_->item(row, 0)) {
+            item->setBackground(QBrush());
+        }
+    }
+
+    for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
+        QTableWidgetItem* nameItem = tableShortcuts_->item(row, 0);
+        QTableWidgetItem* sequenceItem = tableShortcuts_->item(row, 1);
+        if (nameItem == nullptr || sequenceItem == nullptr) continue;
+        const QString id = nameItem->data(Qt::UserRole).toString();
+        if (!conflicts.contains(id)) continue;
+
+        // ⚠️ 冲突必须**显式标红并说清和谁撞了**。Qt 对同键多动作不报错，
+        //    只是其中一个永远不触发 —— 用户会以为「这个按钮坏了」，
+        //    而界面上完全看不出原因。
+        const QColor warning(0xC0, 0x39, 0x2B);
+        nameItem->setBackground(QBrush(warning));
+        sequenceItem->setBackground(QBrush(warning));
+        sequenceItem->setToolTip(QStringLiteral("与「%1」冲突，该键只会触发其中一个")
+                                     .arg(conflicts.value(id).join(QStringLiteral("」「"))));
+    }
+
+    if (conflicts.isEmpty()) {
+        labelShortcutStatus_->setText(QStringLiteral("没有冲突。"));
+        labelShortcutStatus_->setStyleSheet(QString());
+    } else {
+        // 去重：A 和 B 冲突会各报一次，展示时只说一遍。
+        QSet<QString> reported;
+        QStringList lines;
+        for (auto it = conflicts.constBegin(); it != conflicts.constEnd(); ++it) {
+            const QString key = it.key();
+            if (reported.contains(key)) continue;
+            reported.insert(key);
+            lines << QStringLiteral("「%1」与「%2」")
+                         .arg(manager->displayName(key),
+                              it.value().join(QStringLiteral("」「")));
+        }
+        labelShortcutStatus_->setText(
+            QStringLiteral("有 %1 组快捷键冲突，冲突的按键只会触发其中一个：\n%2")
+                .arg(lines.size())
+                .arg(lines.join(QStringLiteral("\n"))));
+        labelShortcutStatus_->setStyleSheet(
+            QStringLiteral("color: %1;").arg(dr::Theme::Dark::kAccentHover));
+    }
+    return conflicts.size();
+}
+
+void SettingsPage::reloadDataStats() {
+    const qint64 images = db_->scalar(QStringLiteral("SELECT COUNT(*) FROM image_record"),
+                                      {}, 0)
+                             .toLongLong();
+    const qint64 defects = db_->scalar(QStringLiteral("SELECT COUNT(*) FROM defect_result"), {}, 0)
+                              .toLongLong();
+    const qint64 active = db_->scalar(QStringLiteral("SELECT COUNT(*) FROM defect_result "
+                                                      "WHERE status = 'ACTIVE'"),
+                                      {}, 0)
+                              .toLongLong();
+    const qint64 changes = db_->scalar(QStringLiteral("SELECT COUNT(*) FROM defect_change_log"),
+                                       {}, 0)
+                               .toLongLong();
+
+    labelStats_->setText(QStringLiteral("数据目录：%1\n"
+                                        "影像：%2 条\n缺陷：%3 条（有效 %4 条）\n"
+                                        "复核变更：%5 条\n"
+                                        "原图占用：%6\n展示图占用：%7")
+                             .arg(mw_->paths().dataDir)
+                             .arg(images)
+                             .arg(defects)
+                             .arg(active)
+                             .arg(changes)
+                             .arg(formatBytes(directorySize(mw_->paths().imagesDir())),
+                                  formatBytes(directorySize(mw_->paths().previewsDir()))));
+}
+
+void SettingsPage::onOpenDataDir() {
+    QDir().mkpath(mw_->paths().dataDir);
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(mw_->paths().dataDir))) {
+        QMessageBox::information(this, QStringLiteral("数据目录"),
+                                 mw_->paths().dataDir);
+    }
+}
+
+}  // namespace weld

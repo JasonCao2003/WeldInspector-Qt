@@ -1,0 +1,782 @@
+# 变更日志
+
+本文件记录**DR 评片子系统**（`src/dr/`，即「工业 DR 评片软件」Prompt 的
+M1~M7）的进展，同时记录对本仓库既有代码的修改。
+
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
+
+---
+
+## [复核台] 缺陷框可直接拖动与缩放 — 未发布
+
+AI 检出的框不再只能看：鼠标移到框上即可拖动，移到角或边上即可改大小。
+
+### 交互
+
+| 鼠标位置 | 光标 | 按下后 |
+|---|---|---|
+| 框内部 | 四向移动 | 整框平移 |
+| 框的 4 个**角** | 斜向双向 | 同时改两个方向 |
+| 框的 4 条**边**（中点） | 单向 | 只改那一个方向 |
+| 框外空白 | 箭头 | 拖出新的框（原有行为） |
+
+- **不必先点一下选中**：鼠标直接移上去就能拖、就能抓角。悬停的框会
+  自动冒把手。
+- 把手画在**视口坐标系**里，尺寸是**屏幕像素**、不随缩放变 ——
+  否则放大到 8× 时把手小到看不见，缩到 0.1× 时又大到盖住整张图。
+- 拖动 / 缩放共用一条橡皮筋预览，屏幕上看到的矩形就是松手后落库的那个。
+
+### 审计
+
+缩放**不复用**「移动」的信号，而是新增 `overlayResized`，写进变更历史
+的理由是「画布拖拽调整框大小」——与「画布拖拽校正框位置」区分开。
+
+理由：这两件事的含义完全不同。移动是**校正 AI 的定位**；改大小往往
+意味着 **AI 只框住了缺陷的一部分**。合并成一个信号后，变更历史里
+两种动作长得一模一样，事后复盘时看不出当时到底在纠正什么。
+
+### 防错
+
+| 情形 | 处理 |
+|---|---|
+| 把手拖过对边 | **逐边钳制**到最小 2px，而不是「算出负宽高再 normalized()」——后者会让框在手越过对边时突然翻面，用户看到框「跳」到另一侧 |
+| 连续缩放 | 全程以**按下那一刻**的矩形为基准重算。以「上一次的结果」为基准会累积漂移，拖十下之后框就飞了而每一下只动一点点 |
+| 软删的框 | 不给把手、不给「可拖」光标 —— 拖一条已删除的记录没有意义，写回时还会被 `DefectPanel` 拒绝，表现为「拖了但没反应」 |
+| 悬停的框被删掉 | `hoveredOverlay_` 跟着钳位。留着的话下标会指向**别的**框，用户一点就改到了不相干的那个 |
+| 换图 | 清掉悬停与进行中的编辑状态 |
+
+### 测试
+
+`tst_dr_gui` 新增 10 条：悬停光标、四个角与四条边各自的光标方向、
+拖内部＝平移（尺寸不变）、拖角＝对角不动、拖边＝只改一个轴、越过对边
+被钳制、往返十次不漂移、软删框无把手、悬停下标钳位，外加一张把手截图。
+
+`tst_review_page` 新增 1 条**端到端**：在真实窗口里拖右下角，断言
+①数据库里 `x_max/y_max` 变了、`x_min/y_min` 没动；②变更历史里记的是
+「调整框大小」。这条做了变异验证 —— 断开页面上的接线它会立刻失败，
+而画布级测试对此完全无感。
+
+### 顺带修掉的两个既有缺陷
+
+| 缺陷 | 表现 |
+|---|---|
+| `editedRect()` 在标志被清掉**之后**才调用 | 它内部就是按 `movingOverlay_` / `activeHandle_` 分支算的，先清后问拿到的是空矩形 —— 表现是「拖了半天，松手什么也没发生」，且不报任何错 |
+| `hitTestHandle()` 有兜底而 `handleTargetIndex()` 没有 | 判「有没有目标」用的是后者，于是「鼠标直接移到角上按下」时：把手认出来了，目标却是 -1，分支被跳过，落成「移动整框」。表现是「第一次抓角抓不住，非得先悬停一下」 |
+
+---
+
+## [M3 / M5 / M7 收尾] — 未发布
+
+按用户确认的范围：**补剪裁后产品的缺口**，不重建已删的 M4（18 项工具 +
+QUndoStack）与 M6（评片说明对话框）。
+
+### M3 — 像素间距校正（Prompt §4.1 第 21 项）
+
+此前「间距标定」只是让用户**敲一个数字**。规格要求的是「在图上拉一条
+已知长度的参考线，输入实际 mm 值，反算 mm/pixel」—— 让用户自己心算，
+而 mm/pixel 敲错一次，之后所有长度与面积读数都是错的，界面上却完全
+看不出来。
+
+新增 `ImageCanvas::beginSpacingCalibration()`：一次性模态（不是 ToolMode），
+拖出一条线后回传**像素长度**，由上层弹框问毫米数再换算。
+
+- 画布只报像素数，不报 mm —— 它不知道这条线代表多少毫米。
+- 长度 < 5px 一律丢弃：两三个像素之间推不出间距，用户手一抖点一下
+  就会得到一个天文数字的 mm/px。
+- 换算结果落在 0.005~5 mm/px 之外会**拦下来并提示核对**（DR 平板的
+  物理范围），因为最常见的错是把「100mm」输成「10」。
+- `Esc` 取消；再点一次按钮也取消（找不到 Esc 时的退路）；**换图自动退出**
+  —— 标定线是钉在某一幅影像上的。
+
+### M5 — 评定文档（Prompt §5.7）
+
+新增 `core/review_document.{h,cpp}`：一份**完整评定文档** = 几何 +
+评片表单 + 视图状态 + 像素间距 + 每条标注的定量。
+
+设计要点：
+
+- **输出仍是合法 labelme 文件**。评片扩展字段（`imageBitDepth` /
+  `pixelSpacing` / `review` / `viewState`，以及 shape 里的
+  `id` / `type` / `quantitative` / `quality` / `isRuler`）是**额外**挂在
+  旁边的键，`shapes` / `points` / `imageWidth` 这些原生字段一个不少。
+  labelme 打得开，我们的 `readLabelme()` 也照常读得出框。
+- **容错加载**（Prompt §5.7 明确要求「缺字段要能容错加载并给警告，
+  不能崩」）：版本不符按兼容模式加载、缺 id 临时补号、坏标注跳过**并
+  报出条数**、非法像素间距与缩放回落默认值。每一条都写进
+  `warnings`，由「载入评定信息」弹给用户看。
+- **写盘原子**：先写 `.part` 再改名，图片成功才写 JSON（反过来会
+  出现「有 JSON 没图」）。
+- **视图状态入档**：评审结论与「当时看到的窗宽窗位」是绑定的，
+  只留一堆框，三个月后回看不知道当时在什么灰度下判的。
+
+⚠️ **写进 JSON 的值一律是稳定值，不是译文**。`verdict` 存的是
+`core/rules.h` 里的中文常量 —— 否则同一张片子中文界面导出写「合格」、
+英文界面导出写 "Pass"，两份档案没法比。
+
+「载入评定信息」现在走两条路径：先试完整评定文档，读不到 shapes 再
+退回 labelme 最小集。只用前者会读不了外部标注，只用后者会丢掉自己
+写出去的表单。
+
+### M7 — 多语言（Prompt §3.4 设置页 / §八）
+
+源语言是**中文**（文案直接写在 `tr(...)` 里），因此 zh-CN 不需要翻译
+文件，只有 zh-TW 与 en 需要。
+
+| 件 | 说明 |
+|---|---|
+| `src/app/language.{h,cpp}` | 语言读写 + `QTranslator` 安装 |
+| `translations/weldinspector_zh_TW.ts` | 繁体，OpenCC `s2twp` 机械转换 |
+| `translations/weldinspector_en.ts` | 英文，逐条手译（含术语表） |
+| `CMakeLists.txt` | `lrelease` 编译 .qm；`--target translations` 重新提取 |
+
+- 切换语言**要求重启**，且明确提示。Qt 的运行时翻译要求每个控件在
+  `LanguageChange` 里 `retranslateUi()`，而本项目的界面大量在构造期
+  拼接字符串；补一套热切换逻辑的收益只是「少点一次重启」。
+- 找不到 .qm **不弹框、不中止**，只写日志 —— 翻译文件缺失是打包问题，
+  不该让程序起不来。
+- 不依赖 `Qt6LinguistTools` 的 CMake 包（Arch 的 qt6-base 不带它），
+  用 `find_program` 直接找 `lupdate` / `lrelease`，找不到就优雅降级。
+  **并校验版本与 Qt 一致** —— 5.x 的 lrelease 编 6.x 的 .ts 会静默产出
+  读不出来的 .qm，表现为「切了语言没反应」。
+
+同时把**复核台核心面板**（DefectPanel / ImageListPanel / 主窗口导航与
+菜单 / 状态栏）从 `QStringLiteral` 改为 `tr()`。管理页（模型 / 规则 /
+历史 / 日志）仍是中文 —— 那要先把它们的 `QStringLiteral` 全改掉，
+记在已知限制里。
+
+### M7 — 快捷键自定义（Prompt §4.3 / §八）
+
+新增 `src/ui/shortcut_manager.{h,cpp}` + 设置页的「快捷键」分组。
+
+- 每个可自定义动作有**稳定的 ASCII id**（`QAction::objectName`）。
+  ⚠️ 绝不能用 `text` 当键：text 可翻译，切一次语言所有设置就失效。
+- 记录**出厂默认**并在改之前抓取，「恢复全部默认」才有依据。
+- **检出冲突并标红**。Qt 对同键多动作不报错，只是其中一个永远不触发，
+  用户只会觉得「这个按钮坏了」。
+- `Esc` / 空格 / 方向键 / `Tab` / 回车**锁定不可改** —— 它们都是退路，
+  改掉之后模态状态退不出来、列表没法用键盘走。
+- 与出厂默认相同的项不写进设置文件，免得以后发布新默认值时老用户
+  被旧值钉住。
+
+### M7 — 设置持久化（Prompt §3.4）
+
+新增 `src/app/ui_settings.{h,cpp}`。主题 / 默认像素间距 / 十字光标 /
+标尺同步这四项此前**完全没持久化**，每次启动都回出厂值。
+
+读取时做范围校验：设置文件可以被手改，也可能被旧版本写坏，读出
+负数间距会让所有 mm 读数静默算错。
+
+### 端到端验证
+
+| 用例 | 验的是 |
+|---|---|
+| `review_document`（18 条） | **save→load 逐字段相等**（M5 验收）；两代往返不漂移；输出仍可被 `readLabelme` 读；缺字段/坏标注/非法间距全部容错并告警 |
+| `dr_gui` × 4（间距标定） | 量出的像素数与拖拽一致；<5px 被拒；`Esc` / 换图取消 |
+| `dr_gui` × 3（图标） | 每个字形非空白、可区分、跟随主题换色 |
+| `tools` × 5（快捷键） | id 稳定性；保留键锁死；冲突检出；出厂默认不被覆盖；设置往返 |
+| `tools` × 5（多语言） | 代码⇄显示名可逆；默认 zh-CN；**从 .qm 真查出译文**；缺翻译文件不回崩 |
+| `dr_gui`（等级稳定性） | 等级下拉的 userData 是落库值，不是译文 |
+| `review_page`（英文渲染） | 建出真实窗口，断言工具栏/导航/面板**渲染出来的是英文** |
+
+最后一条是 key：前面几条只证明「.ts 里有译文、`translate()` 查得到」，
+而 `translate()` 查得到、控件却因为 **context 不匹配**显示中文是完全
+可能的 —— 这个坑本次踩了两次，见下。
+
+### 踩到的坑（都已修，且加了守门测试）
+
+| 坑 | 表现 |
+|---|---|
+| `lupdate` 处理不了 C++17 的 `namespace weld::dr {` | 它给出裸类名 `PropertyPanel`，而运行期 `tr()` 用的是 `weld::dr::PropertyPanel`。两边对不上时 .ts 里译文齐全、编译运行全绿，只是**工具栏是英文、属性面板还是中文**。修法：翻译脚本按映射表限定 context |
+| `QTranslator::load()` 被调了两次 | 第二次返回 false。把返回值直接接进 `if` 就会出现「第一次明明成功、整体判失败」 |
+| 语言代码 `zh-TW` vs 文件名 `zh_TW` | Qt 的翻译文件名约定用下划线。不换的话**英文能切、繁体切不了** |
+| 状态徽标 / 等级下拉直接拿 `currentText()` 当值 | 切英文后 `quality_grade` 会写成 "Pass"，历史数据当场分成两套 |
+| 英文文案比中文长 40%~70% | 按钮被截成「ve Chang」「» False Po」，面板宽度 340→380 并缩短按钮文案 |
+
+---
+
+## [单行工具栏 + 程序化图标 + 旋转回归] — 未发布
+
+### 一行放下
+
+两行合并成一行，13 项：
+
+| 分组 | 动作 |
+|---|---|
+| 看图 | 自适应大小、恢复原图 |
+| 调图 | 增加对比度、降低对比度、正负片、左右翻转、逆时针旋转 90°、顺时针旋转 90° |
+| 画布操作 | 拖动画布、框选区域、直尺（开关） |
+| 导出与元数据 | DICOM 图元数据、另存为 |
+
+13 个 24px 图标 + 3 个分组间隔约 420px，一行完全放得下。留两行会让画布
+白白少一行高度。
+
+### 旋转回归
+
+上一轮裁剪时误删了「逆时针旋转 90°」「顺时针旋转 90°」（用户只提到
+「左右翻转」，但实际要的是旋转）。现已加回，接到 `ImageCanvas::rotateQuarter()`。
+
+⚠️ 旋转槽里**不重复**同步 `DefectPanel` 的变换量：画布在 `rotateQuarter()`
+里已经重排像素、映射叠加框，并发出 `overlaysTransformed` —— 那个信号由
+`onCanvasOverlaysTransformed` 接手。两处都做等于把同一件事做两遍，而两份
+代码一旦不同步就会出现「框动了两遍」。
+
+### 图标改为程序化绘制
+
+新增 `dr/ui/IconFactory.{h,cpp}`：13 个图标用 QPainter 在 24×24 逻辑网格上
+画出来，按输出尺寸等比缩放。
+
+**为什么不用 `QStyle::standardIcon()`**：那是通用系统图标，此前出现过
+「用『上一页箭头』当水平镜像」「用『重置对话框』当自适应大小」这类
+图标与功能对不上的情况。评审员只能靠 hover 提示才知道按钮干什么，
+图标就白放了。
+
+**为什么不放 .svg / .png**：引外部资源要连带一套 .qrc + 安装路径 +
+高 DPI 多倍图 + 主题双色，而这个工具栏只有 13 个图标。程序化绘制的
+额外好处是**跟着当前调色板自动换色** —— 颜色从 `parent->palette()` 取，
+切到浅色主题时图标自动变深，不会出现「浅灰图标画在近白按钮上」的
+整排空白按钮（这种问题在深色主题下完全看不出来）。
+
+| 字形 | 画法 |
+|---|---|
+| 自适应大小 | 四个 L 形取景角标 + 中心矩形 |
+| 恢复原图 | 整圈回旋箭头 |
+| 增加 / 降低对比度 | 半黑圆 + ＋／−（刻意与圆留空隙，贴着画会连成一个 Q） |
+| 正负片 | 对角分色的方块 |
+| 左右翻转 | 竖虚线轴 + 左右相向三角 |
+| 旋转（顺 / 逆） | 圆弧箭头 + **中心方框** |
+| DICOM 图元数据 | 吊牌（带孔） |
+| 另存为 | 向下箭头 + 托盘 |
+| 拖动画布 | 四向十字箭头 |
+| 框选区域 | 虚线框 + 起手十字 |
+| 直尺 | 带长短交替刻度的尺身 |
+
+⚠️ 旋转图标中心的小方框不是装饰：圆弧箭头这个形状同时被「恢复原图」
+用着，单看一个 C 形箭头分不出「重置视图」和「旋转图片」，而这两个
+按钮的后果完全不同（前者会丢窗宽窗位，后者不会）。加一个被旋转的
+**矩形**是旋转类图标的通行画法：有矩形 = 转的是图像，没矩形 = 转的是视图。
+
+### 测试
+
+`tests/tst_dr_gui.cpp` 新增 3 条：
+
+| 用例 | 验的是 |
+|---|---|
+| `everyGlyphRendersSomething` | 每个字形在 16 / 24 / 32 三个尺寸下都画出 > 12 个不透明像素 —— 防的是「往枚举里加了字形却忘了加 switch 分支」，那种情况编译通过、图标是一张全透明空白图 |
+| `glyphsAreDistinct` | 13 个字形的像素指纹至少 10 种 —— 防复制粘贴时几个动作共用同一个图标（对比度加减只差一个 ±，本就是对，所以不要求全不同） |
+| `iconIsThemedNotHardcoded` | 换颜色图标要跟着变；`Disabled` 状态的不透明度必须明显低于 `Normal`（单色线稿若只给 Normal，Qt 的去饱和与 Normal 几乎没差别，用户看不出按钮被禁用） |
+
+`tests/tst_tools.cpp` 的 `rulerIsNotAModeTool` 相应改为单行、数量 10 + 3 = 13，
+并新增「13 个动作的图标互不相同且非空白」的断言。
+
+`tests/tst_review_page.cpp`：工具栏数量 2 → 1，顺序断言改为「工具栏 → 三栏」。
+
+---
+
+## [工具栏裁剪 + 另存为图片] — 未发布
+
+### 定位
+
+工具栏**只保留评审员真正会用的 11 项**，从 47 项（27 + 20）砍到 11 项
+（8 + 3）。这不是「做得少了」，而是原先把 Prompt 表格里的每一项都实现
+出来了 —— 47 个 24px 图标加间隔要占 1200px 以上，在 1280 宽的屏幕上
+会把右栏「影像列表」整列挤出可视区；而且留在工具栏上的每一个按钮都在
+向用户索要注意力，36 个用不上的按钮把 11 个真正有用的稀释掉了。
+
+| | 保留 |
+|---|---|
+| 第一行（看图 / 调图 / 导出） | 自适应大小、恢复原图、增加对比度、降低对比度、正负片、左右翻转、DICOM 图元数据、另存为 |
+| 第二行（画布操作） | 直尺（开关）、拖动画布、框选区域 |
+
+### 删除（36 项）
+
+- **缩放类**：放大、缩小、图像缩放、底片尺寸、自适应宽度
+  （保留「自适应大小」与滚轮缩放即可）。
+- **亮度类**：增加亮度、降低亮度（对比度已够用，两者并存反而让人犹豫该拖哪个）。
+- **几何类**：垂直镜像、逆时针 / 顺时针旋转 90°。
+- **游标类**：游标初级 / 中级 / 高级。
+- **测量类**：放大镜、长度、圆形标尺、吸管、电子黑度计、范围电子黑度计、局部窗宽窗位。
+- **窗宽窗位工具**：拖拽改 W/L、双击复位。
+- **评定类**：10×10 / 10×20 / 10×30 评定框、未检出缺陷 / 无法评定。
+- **复核动作**：橡皮擦、删除全部、删除全部标尺、撤销、重做、上一张、下一张。
+  缺陷的增删改**全部**在左栏「缺陷复核」页的按钮上，不受影响。
+- **评定文件**：载入评定信息、保存评定（并入「另存为」）。
+
+「框选区域」按用户确认，就是原来的「评定框」（拖出矩形补录漏检）。
+
+### 新增：另存为图片 + JSON
+
+`onExportAs()` + `dr/io/ImageExporter.{h,cpp}`：
+
+- 格式由用户在文件对话框的**过滤器**里选：PNG / JPEG / BMP / TIFF。
+  不再追问「要不要 16bit」—— 多一个对话框就多一次犹豫。
+- 图片与**同名 labelme JSON** 一起写出，坐标取数据层坐标（能与原 DICOM 对齐）。
+- **8bit 输出必过 LUT**。早先若直接取高 8 位，导出的图与屏幕上看到的
+  完全不同，而用户是照着屏幕判读的。
+- **TIFF 走 16bit 归档路径**：逐行拷贝原始像素值，不做 VOI 归一化，
+  别的软件能按同样的值重算黑度。JPEG / BMP 强制 8bit
+  （QImageWriter 会静默降位，用户会以为存了原图）。
+- 先写 `.part` 再改名：写到一半失败不会留下半张图，也不会出现
+  「有 JSON 没图」。
+- 原图未解码完成（还在用压缩预览占位）时**拒绝导出**并说明原因 ——
+  宁可拒绝，也不给一张与标注对不上的图。
+
+### 顺带修掉
+
+| 项 | 说明 |
+|---|---|
+| 属性面板「黑度读数」行 | 电子黑度计已移除，该行再也不会有读数。改名为「黑度可用性」，显示间距是否已标定 —— 这正是它现在唯一会写的内容 |
+| `Theme::Canvas::kMeasure` | 测量工具删除后成为未使用常量 |
+
+### 同步删除的死代码
+
+删按钮的同时删掉它们背后**永远选不到**的实现，避免枚举/信号谎报能力：
+
+- `ImageCanvas::ToolMode` 从 11 个取值减到 3 个（`kInspect` / `kDraw` / `kPan`）。
+- `ImageCanvas` 移除：放大镜渲染与光标贴图、局部 W/L（`applyLocalWindowLevel`）、
+  测量落点预览、十字光标的中级/高级样式与读数气泡、
+  `setMagnifierZoom` / `setCrosshairStyle` / `modeUsesRegion`。
+- `ImageCanvas` 移除 6 个已无接收者的信号：
+  `windowLevelDoubleClicked` / `windowLevelChanged` / `eraseRequested` /
+  `probeRequested` / `densityRegionRequested` / `lengthMeasured` /
+  `localWindowLevelRequested`。
+- 整体删除 `ui/review/ReviewCommands.{h,cpp}`（撤销栈）与
+  `dr/ui/ReviewDialog.{h,cpp}`（评片说明对话框；它唯一的入口是已删的
+  「未检出缺陷 / 无法评定」）。连带移除 `Repository::purgeDefect`
+  与 `DefectPanel` 的一组按 id 定位的写库原语。
+- `dr/ui/FileTreePanel` 等三组残留文件在上一轮已删。
+
+⚠️ **保留** `dr/core/Densitometer`：那是 core 层算法，与 UI 无关，
+有独立单测；将来恢复电子黑度计只需重接一个按钮。
+
+### 测试
+
+`tests/tst_tools.cpp` 随之调整：删掉针对已移除能力的用例
+（橡皮擦、放大镜、局部 W/L ×3、长度），补上导出器的 8 条：
+
+| 用例 | 验的是 |
+|---|---|
+| `formatIsInferredFromExtension` | 扩展名 → 格式映射，认不出时**不改写出参** |
+| `displayImageGoesThroughLut` | 对比 LUT 前后动态范围，证明没走 `raw >> 8` |
+| `displayImageBurnsOverlaysAtImageEdges` | 贴左上角的标签被推回图内，不被裁掉 |
+| `gray16KeepsOriginalPixelValues` | 16bit 导出**逐点相等**，没经过 8bit 中转 |
+| `exportWritesBothImageAndJson` | 图片能读回、尺寸一致；JSON 经 `readLabelme` 闭环坐标一致；扩展名自动补 / 覆盖 |
+| `exportRefusesNullImage` | 空图 / 空路径被拒，且**不留任何文件** |
+| `exportOverwritesExistingFiles` | 二次导出真的覆盖，且不留 `.part` 残骸 |
+| `exportLeavesNoPartialFileOnFailure` | 目标目录不存在时失败，无半成品 |
+| `rulerIsNotAModeTool` | 直尺是可勾选开关、不进互斥组；动作数 8 + 3 |
+
+`tests/tst_review_page.cpp` 同步为 8 + 3，并显式断言直尺不在互斥组里。
+
+---
+
+## [工具系统 + 撤销/重做 + 测量工具] — 未发布
+
+这一批把工具栏剩余的 15 个动作全部接通：**47/47 全部有实现**，
+不再有「建了但什么也不做」的动作。
+
+### 交互类（此前完全没接线）
+
+| 能力 | 实现 |
+|---|---|
+| 拖动 AI 框纠正位置 | `ImageCanvas::overlayMoved` → `DefectPanel::moveDefect` → Repository |
+| 橡皮擦 | `ToolMode::kErase`，命中即软删 |
+| 删除全部 | 合成**一条**撤销命令，按一次 Ctrl+Z 全部回来 |
+| 翻页（上一张 / 下一张） | 翻页前先 `commitPendingEdits()`，改完立刻翻页不丢 |
+| 游标初级 / 中级 / 高级 | 细十字 / 粗十字+中心断口 / 带实时灰度读数气泡 |
+| DICOM Tag 信息 | 新增 `dr/ui/TagViewerDialog.{h,cpp}`，按 Group 分组树 + 搜索 + 复制 |
+| 像素间距校正 | 与缺陷表的「标定」按钮同一条路径 |
+| 载入评定信息 | 复用 import 路径 |
+| 撤销 / 重做 | 新增 `QUndoStack`（见下） |
+
+### 测量工具
+
+| 工具 | 实现 |
+|---|---|
+| 吸管 | 单点读灰度 + 黑度 |
+| 电子黑度计 | 单点黑度；**首次点击作为基准打点**（手持式 DR 黑度计用法） |
+| 范围电子黑度计 | ROI 内均值 / 最大 / 最小 / 标准差 |
+| 长度 | 两点测长，各向异性像素间距取几何平均 |
+| 局部窗宽窗位 | ROI 直方图 2%~98% 分位拉伸 |
+| 放大镜 | 圆形镜筒（`render()` 取 scene，非 `grab()`），2×~8×，靠边自动挪回视口 |
+
+### 撤销 / 重做
+
+新增 `ui/review/ReviewCommands.{h,cpp}`。关键设计：
+
+- **命令走写库路径，不是内存逆操作**。人工复核的每一步都必须落库并进
+  审计链（`defect_change_log` 在 schema.sql 里有只允许 INSERT 的触发器）。
+  只在内存里撤销的话，用户一关程序，撤销过的改动会以数据库里的状态复活。
+- **按 `result_id` 定位，不按下标**。回放时下标会因中途增删而整体错位，
+  按下标回放会把改动打到别的缺陷头上，而现场完全看不出来。
+- **切图清空栈**。跨图撤销没有意义。
+- 「删除全部」合成**一条**命令；补录漏检的撤销是**物理删除**
+  （新增 `Repository::purgeDefect`），库里不留「从未存在过」的行，
+  审计日志故意保留。
+- 刷新走 `QUndoStack::indexChanged`（净位移后一次），不是逐命令刷新 ——
+  连按 10 次 Ctrl+Z 时界面不会跟着抖。
+
+新增测试 `tests/tst_tools.cpp`（21 项），其中 `hundredUndosReturnToInitialState`
+覆盖 Prompt §5.6 的硬性要求：**连续 100 次撤销后逐字段比对，必须回到数据库
+初始状态**。
+
+### 评片说明对话框
+
+新增 `dr/ui/ReviewDialog.{h,cpp}`（Prompt §3.6，字段与顺序固定）：
+评片标准 → 定位 → 定性 → 定量（参数 + 测量值 + 单位）→ 质量评级
+→ 备注选项 → 备注。
+
+- 评片标准与右侧属性面板**同源**（`PropertyPanel::standards()` 双向绑定），
+  两处各写一份候选表的话，改了一处另一处就悄悄对不上了。
+- 定量**三要素齐全才算一次测量**：参数下拉总有默认值（「孔径」），
+  只判参数非空的话，用户什么都没做也会存下一条「孔径 0 mm」的测量记录 ——
+  评片单上白纸黑字写着量过，比「没量」糟糕得多。
+- 定位用 `QLineEdit` 而非 `QSpinBox`：定位串可能是 `74.99-75.02` 甚至
+  `第 3 区域`，SpinBox 只能填一个数。
+
+### 顺带修掉的既有缺陷
+
+| 缺陷 | 影响 |
+|---|---|
+| **`DefectPanel::setImage()` 从不设 `imageId_`** | 6 个以 `imageId_ <= 0` 为「无影像」提前返回的函数**静默失效**：刷新缺陷表、判定建议、确认评定、补录漏检全部不落库。界面上一切正常，数据就是没存 |
+| **`Densitometer::calibrateFromImage()` 置 `calibrated_ = false`** | Prompt §5.2 的降级策略被写死成不可用：黑度永远返回 NaN，界面永远显示「—」，用户以为是自己操作错了。改为可用 + 新增 `ReferenceSource` 区分「相对值」与「人工打点」 |
+| 界面无处可设置黑度计基准 | 人工打点路径完全没接。电子黑度计工具下**首次点击**即在空曝区打点（与手持式一致），状态栏明说 |
+| **`Repository::modifyDefect()` 无法表达「清空等级」** | `optional<int>{nullopt}` 已被「不改这个字段」占用。把「未定级」改成 2 级后**撤销改不回 NULL**，库里永久多出一个谁也没定过的 2 级。新增 `clearSeverityLevel` 参数 |
+| `AddDefectCommand::undo()` 后未清 `defectId_` | 物理删除后 id 作废，重做走「改框」分支 → 抛「缺陷 N 不存在」，用户看到一个他从没见过的错误 |
+| **`ToolMode` 只有 5 个，且分发形同虚设** | 早先 `mousePressEvent` 内联了一段分发，`ToolMode` 换了不影响行为 —— 无论切到哪个工具行为都一样。现改为 `handleToolPress/Move/Release` 三段式，工具切换会清掉进行中的拖拽（否则松手会按旧工具提交幽灵框） |
+| 「网格」三档工具只改 `setOverlayDrawEnabled` | 选与不选行为相同。现在进 if-else 链并给出尺寸提示 |
+
+### 删除的死代码
+
+| 文件 | 原因 |
+|---|---|
+| `dr/ui/FileTreePanel.{h,cpp}` | 目录扫描功能已删，但文件仍在磁盘上，且 `.cpp` 里有 GDCM 引用 —— 违反「dr/ui 不得引 GDCM」的分层铁律（虽然没进 CMake，下一个人 `grep` 到它就会重新踩坑） |
+| `dr/ui/FileEntryListModel.{h,cpp}` | 同上 |
+| `dr/ui/ThumbnailCache.{h,cpp}` | 同上 |
+
+`isDicomSuffix()` 从 `dr/io/Loader` 移入 `dr/io/RawDecoder.cpp`（文件级函数）。
+
+### 分层复查（删除死代码后重跑）
+
+```
+dr/core + dr/io 引 Widgets      : 0
+dr/ui        引 db/             : 0
+dr/ui        引 GDCM/DCMTK 头   : 0
+```
+
+---
+
+## [复核台] 合并「人工复查」与「评片工作台」— 未发布
+
+### 定位变更
+
+复核台**不再是独立的评片软件，而是 AI 检测结果的人工复核环节**。
+影像只能来自 `Repository::listImages()`（已入库的检测结果），**不提供**
+「导入图片」「打开文件夹评阅」入口 —— 复核的对象必须是已检出的缺陷。
+
+### 布局
+
+原第 6 个「评片工作台」页被删除，并入第 2 页（改名「复核台」，`kPageCount`
+由 6 回到 5）。**属性面板在左、影像列表在右**：
+
+| | 左 | 中 | 右 |
+|---|---|---|---|
+| 内容 | PropertyPanel（缺陷复核 / 评片信息 / 图片工具 / 设置） | ImageCanvas（16bit + W/L + 标尺 + 叠加框） | ImageListPanel（仅 DB） |
+
+理由：复核的动线是「看着缺陷改属性」—— 手在左、目光在中间；换图是低频动作，
+放在右侧且可搜索。
+
+### 新增
+
+- `dr/model/DefectOverlay.{h,cpp}` — 叠加框数据结构（labelme `Shape` 的前身）。
+- `dr/ui/canvas/CanvasOverlayItem.{h,cpp}` — QGraphicsItem 渲染器，从
+  `ui/image_view.cpp` 的 `paintOverlay` / `labelFits` 移植，**保留标签避让**
+  （密集缺陷时不避让的标签会糊成一团）。
+- `dr/io/RawDecoder.{h,cpp}` — **16bit 原始灰度解码**。与
+  `core/decode.cpp` 的分工写死在文件头：推理路径做 VOI 归一化是**模型契约**，
+  一个字都不能改；评片路径必须拿原值，否则黑度计没有意义。
+- `dr/core/ImageData::fromQImage()` — 8bit → 16bit 抬升（×257），并回报
+  `lossy` 标志。有损输入**必须**被标记，否则黑度计会在压缩图上给出一个
+  看起来专业的错误数。
+- `ui/review/ImageListPanel.{h,cpp}` — DB 影像列表（状态徽标 + 缺陷数 + 等级）。
+- `ui/review/DefectPanel.{h,cpp}` — 从 `ReviewPage::buildSidePanel()` 抽出：
+  缺陷表 + 复核操作 + 质量等级。**所有写操作仍走 Repository**。
+- `ui/review/DefectFields.{h,cpp}` — 缺陷字段读取 helper（三态语义单点定义）。
+- `ui/review/ReviewImageLoader.{h,cpp}` — 预览占位 → 16bit 原值替换。
+- `PropertyPanel::insertExternalTab()` — 泛型插槽，**DR 面板不认识缺陷表**
+  （`src/dr/` 保持与数据库无关，可整体复用）。
+
+### 删除
+
+| 文件 | 行数 | 原因 |
+|---|---|---|
+| `dr/ui/FileTreePanel.{h,cpp}` | ~430 | 目录扫描入口，与「只复核 AI 结果」冲突 |
+| `dr/ui/FileEntryListModel.{h,cpp}` | ~180 | 同上 |
+| `dr/ui/ThumbnailCache.{h,cpp}` | ~230 | 只服务于文件树 |
+| `dr/app/ReviewWorkbench.{h,cpp}` | ~420 | 三栏骨架并入 `ReviewPage` |
+| `dr/io/Loader.{h,cpp}` | ~50 | 被 `RawDecoder` 取代 |
+
+`ui/image_view.{h,cpp}` **保留** —— `DetectionPage` 仍在用（只读展示）。
+
+### 预览图压缩修复
+
+原设定 `PREVIEW_MAX_BYTES = 2MB` + `PREVIEW_MIN_QUALITY = 50`，对
+4096×4096 的射线片意味着压到 q50，焊缝附近的小气孔出现明显块效应 ——
+而「定量：孔径 1.2mm」正是在这种图上量的。
+
+| 项 | 旧 | 新 |
+|---|---|---|
+| 体积上限 | 2 MB | 6 MB |
+| 质量下限 | 50 | 70 |
+| 降质步长 | 10 | 5 |
+| 默认质量 | 90 | 92 |
+| 编码 | 一律 RGB888 | 灰度图存**灰度 JPEG** |
+
+灰度存是关键：射线片本来就是灰度的，存 3 通道等于把字节预算摊三份。
+q70 灰度 JPEG 的画质优于 q50 RGB JPEG，体积还差不多。代价是单张预览
+从 ≤2MB 涨到 ≤6MB（一千张约多占 4GB 磁盘），换来的是占位图基本无可见
+压缩痕迹。
+
+**并且定量与黑度永远只用原图**：预览图仅用于占位，`fromQImage` 的 `lossy`
+标志会让 UI 明确提示「当前数据不可用于测量」。
+
+### 修复（本次开发中暴露）
+
+- **`ImageCanvas.h` 少一个花括号** —— `namespace weld::dr` 未闭合，
+  导致后续所有 include 都落进 `weld::dr` 里，`qtmochelpers.h` 被声明成
+  `weld::dr::q20`，moc 编译整片报错。报错信息（`'identity'不是命名空间
+  'weld::dr::q20' 中的一个类型名`）完全指不到真正的原因。
+- **`DefectOverlay::transformed()` 把反向公式套在 source 坐标上** ——
+  叠加框整体偏 90°。尺寸、数量、直方图全都对得上，只有把框叠在像素上看
+  才发现。已改为正向映射并加了断言**具体角点归属**的测试（用非正方形框：
+  正方形旋转 90° 后与原位重合，映射写错也测不出来）。
+- **叠加框与像素的映射方向曾不一致** —— 一个用正向一个用反向。
+  现在两者共用同一套定义，并加测试锁住「转 4 圈后叠加框逐字段回到原位」。
+- **`defectOverlays()` 返回未映射的那一份** —— 旋转后调用方拿到的是
+  「框还在老位置」的结论。改为返回显示坐标，另给 `sourceDefectOverlays()`。
+- **`setImage()` 不清叠加框** —— 换一张影像后上一张的缺陷框还在，用户会
+  以为 AI 在新图上检出了同样的缺陷。
+- **`PropertyPanel::insertTab(负索引, nullptr)` 会静默删掉上一个页签** ——
+  现在提前返回 -1。
+- **`CanvasOverlayItem::boundingRect()` 漏算标签高度** —— 框贴近画布顶部
+  时标签被裁掉，且只在特定位置出现。
+- **`CanvasOverlayItem` 标签避让上下文** —— 早先用函数内 `static` +
+  `thread_local` 共享，跨画布会互相干扰。改为由 `ImageCanvas` 显式注入
+  `OverlayLabelContext`，每帧 `reset()`。
+- **`QInputDialog::getDouble` 参数错位** —— 第 7 参是 `bool* ok`，
+  传了格式串导致编译失败。
+- **`modifyDefect` 的 box 必须与其它字段同批传入** —— 分两次调用会让
+  审计日志缺掉坐标差异，事后无法还原谁挪的框。
+
+---
+
+## [复核台] 修复：工具栏丢失 + 中文乱码 — 未发布
+
+### 修复
+
+- **两行工具栏完全不显示** —— 合并重写 `ReviewPage` 时，
+  `buildToolBars()` 只拿到 `QToolBar*` 指针就 `setVisible(true)` 返回，
+  **从没 `addWidget` 进布局**。控件对象确实存在，所以编译通过、单测全绿，
+  界面上却什么都没有。现改为 `buildToolBars()` 返回列表由 `buildUi()`
+  加进布局最前面（Prompt §3.1 的顺序：第 1 行 → 第 2 行 → 三栏）。
+- **中文常量被 Latin-1 解码成乱码**（全仓库 4 处）—— 源文件是 UTF-8，
+  但用 `QString::fromLatin1()` / `QLatin1String()` 取中文字符串常量：
+
+  | 位置 | 症状 |
+  |---|---|
+  | `ui/review/ImageListPanel.cpp` | 右栏状态徽标显示「å¾å¤æ¸」 |
+  | `db/repository.h` `SOURCE_TYPE_DEFAULT` | 乱码**写进数据库** source_type 列 |
+  | `core/rules.h` `kGrade*` | 评定结论下拉框全是乱码 |
+  | `app/config.h` `kAppName` | 窗口标题与 `--version` 输出乱码 |
+
+  一律改为 `inline const QString X = QStringLiteral("…")`。
+  这类 bug **编译与运行都不报错**，只有肉眼能发现。
+
+- **3 个动作没有图标** —— 工具栏上是三个**空白按钮**，用户会以为程序没
+  加载完（`QIcon()` 是合法值，无任何警告）。补上系统图标，并在
+  `ToolBarBuilder::addAction()` 兜底：传进来的图标为空就用
+  `SP_FileDialogDetailedView`。
+  ⚠️ 兜底算好后必须传给 `configure()`（它内部会 `setIcon()`），
+  否则刚算好的图标会被原始的空 icon 覆盖回去。
+- **动作数是 20 而不是 19** —— Prompt 表格 19 行，但「翻页」拆成了
+  「上一张 / 下一张」两个独立动作（各有快捷键 PgUp / PgDn，合成一个
+  就没法只用一个键）。`ToolActions::count()` 原先硬编码 19，已改 20。
+- **复核台默认页签不是「缺陷复核」** —— `insertTab()` 之后 Qt 会把当前
+  页签切到新插入的那个（下标变了内容跟着换），于是打开页面停在
+  「评片信息」上。显式 `setCurrentTab(0)`。
+- **「像素间距标定」按钮文字被截断** —— 六个字在 ~310px 侧栏里被截成
+  「素间距标」，看起来像乱码。标签压到「间距标定」，全称进 ToolTip。
+- **空画布提示写死「请在左侧选择文件」** —— 影像列表已经挪到右栏了。
+  改成不指方向的「请从影像列表中选择一张」。
+- **`src/core/selftest.h` 有 2 处源码字符损坏** —— 注释里混进了 4 个
+  U+FFFD 替换字符（「都�」应为「都是」、「或�已被杀软隔离」）。
+  早已存在，纯注释不影响功能，但属于源文件编码坏了。
+
+### 新增测试
+
+- `tests/tst_encoding.cpp` —— **中文编码守卫**。静态扫描 `src/`：
+  全局收集「值含非 ASCII 的 `const char*` 常量」，再回到**所有**文件里
+  搜 `fromLatin1(NAME)` / `QLatin1String(NAME)` 引用。
+  ⚠️ 必须全局搜：常量声明在头文件、使用在 .cpp，只在同文件里搜会漏掉
+  绝大多数（本仓库 15 处违规里有 9 处是跨文件的）。同时校验源文件本身
+  是合法 UTF-8。
+- `tests/tst_review_page.cpp` —— **页面级测试**（8 个用例）。存在的理由
+  就是上面那个工具栏 bug：断言工具栏「在布局里」「show 后 isVisible」
+  「高度 > 0」「动作都挂在对应工具栏上」「每个动作都有图标」，
+  以及左右栏顺序（属性面板 < 画布 < 影像列表）与默认页签。
+  另含一个把页面存成 PNG 的用例，供**人工**核对配色与观感 ——
+  「看起来对」不是可断言的性质，存张图比争论快。
+
+---
+
+## [M1] 骨架 — 未发布
+
+### 新增（续）
+
+- 旋转 / 镜像接入 `ImageCanvas`：`rotateQuarter()` / `mirrorHorizontal()` /
+  `mirrorVertical()`，工具栏第 12~16 项全部接线可用。
+
+### 修复（DR 内部，续）
+
+- **旋转方向反了** ——
+  重建贴图时用 `Geometry::rotateQuarter(target, turns, w, h)` 当逆映射，
+  但正向函数里 width/height 每转一次就交换一次，拿已交换的尺寸去调正向函数
+  得到的是顺时针而非逆时针。**尺寸照样交换、直方图照样一致**，只有角点能
+  暴露 —— 已在 `rebuildTransformedImage()` 里改为直接按下标写死四种情形，
+  并补了断言角点归属的测试。
+- **`setImage` 丢弃传入的影像** ——
+  `sourceImage_ = image;` 之后紧接 `if (image_.isNull())` 检查的是**旧**
+  成员。空画布首次载入时 `image_` 仍为空 → 直接 `clearImage()` 返回，
+  新影像被整个丢弃；非空画布上则继承上一张的像素间距。
+- **`viewToImage` / `imageToView` 未算滚动偏移**（见上）。
+- **缩放锚点补偿无效**（见上）。
+
+### 新增
+
+**core 层（纯逻辑，不依赖 Widgets，可 headless 单测）**
+
+- `dr/core/ImageData` — 16bit 灰度影像容器。保留原始灰度（推理路径的
+  `core/decode` 输出 8bit RGB，评片需要真值，两者不可互相替代）。
+  惰性直方图 + 分位数统计，用于推导默认 W/L。
+- `dr/core/WindowLevelLut` — 65536 项查找表。窗宽窗位拖拽的全部性能来自
+  这里：W/L 变化只重算 64KB 表 + 一次查表扫描，与 W/L 数值无关。
+  正片（反相）在映射后取 `255 - out`，**不修改原始像素**。
+- `dr/core/Densitometer` — 电子黑度计，`D = log10(I0 / I)`。
+  未标定时返回 `NaN`（黑度 0 是合法结果，不能拿 0 当哨兵）。
+  区域统计在**黑度域**上做（直接对灰度求均值再取 log 是 Jensen 不等式错误）。
+- `dr/core/PixelSpacing` — 像素间距。X/Y 各一个值，支持非等比。
+  `isValid()`（数值合理）与 `isPhysicalValid()`（数值合理**且**已标定）
+  分开 —— 默认构造的 1.0 mm/px 数值上合理但没标定，不能拿去算 mm。
+- `dr/core/Geometry` — 纯函数换算：像素↔毫米长度、面积、圆面积、
+  90° 步进旋转、水平/垂直镜像、标尺刻度密度（1/2/5×10ⁿ 阶梯）。
+
+**ui 层**
+
+- `dr/ui/Theme` — 深/浅两套 QPalette + QSS。颜色全部集中在 `Theme`，
+  业务代码无颜色字面量。占位符用显式 `replace()` 填充（见下方「修复」）。
+- `dr/ui/ImageCanvas` — `QGraphicsView` 画布。三层 Z 值（底图 0 / 标尺 10 /
+  标注 20 / 十字光标 30）、纯黑背景、滚轮以鼠标为锚点缩放、
+  左上角 `W/L/S` 叠加、mm 标尺。
+- `dr/ui/FileTreePanel` + `FileEntryListModel` — 左侧文件面板。
+  **不用 `QFileSystemModel`**（283 个 DICOM 目录下会卡），自建扁平模型，
+  过滤大小写不敏感，`sourceIndexOf` 做过滤前后的下标换算。
+  加载失败的文件标**红**而不是灰（深色主题下灰字几乎不可读）。
+- `dr/ui/ThumbnailCache` — `QThreadPool` 异步缩略图。排队去重 +
+  并发上限 8 + 过期丢弃；解码器由 io 层注入，ui 层不碰 GDCM。
+- `dr/ui/PropertyPanel` — 右侧三页签（评片信息 / 图片工具 / 设置）。
+  「标准」下拉可编辑且**会插入候选外的值**（企业内控标准不能被静默丢弃）。
+- `dr/ui/ToolBarBuilder` — 46 个动作（27 视图 + 19 工具），一次装配。
+  工具类进 `QActionGroup`（exclusive）。每个动作都有 ToolTip + StatusTip。
+- `dr/io/Loader` — io 层加载契约（M1 桩，M3 落地）。
+- `dr/app/ReviewWorkbench` — 三栏工作台容器。
+
+**测试**
+
+- `tests/tst_dr_core.cpp` — 28 个用例（LUT / 几何换算 / 黑度 / 影像统计）。
+- `tests/tst_dr_gui.cpp` — 21 个用例（主题、工具栏、画布坐标、面板信号、
+  文件模型）。这一层抓到了 core 层抓不到的失败：控件构造期崩溃、
+  命名空间解析错误、动作漏建、快捷键作用域配错。
+
+**集成**
+
+- `MainWindow` 新增第 6 个页面「评片工作台」。与「人工复查」页**并存**
+  而非替代：复查页是表格驱动（批量改数据），工作台是影像驱动（判读
+  单个缺陷的位置与大小）。
+- 状态栏中段新增常驻 `W/L/S` 读数（Prompt §3.5）。
+- `CMakeLists.txt`：`weldgui` 加入 `src/dr/**` 源文件。
+- `tests/CMakeLists.txt`：新增 `dr_core`、`dr_gui` 两个 ctest 目标。
+
+### 修复（既有代码，非本次新增）
+
+这些是**开发 DR 子系统时暴露出来的既有缺陷**，已一并修掉：
+
+- **`--selftest` / 单元测试在离屏环境下必崩（SIGABRT）** ——
+  `AppPaths::appDir()` 在 `QApplication` 构造**之前**调用
+  `QCoreApplication::applicationDirPath()`，Qt 会用空的 app dir 初始化并
+  缓存 `libraryPaths()`，导致之后按空路径找平台插件：
+  `qt.qpa.plugin: Could not find the Qt platform plugin "offscreen" in ""`。
+  改为：`QCoreApplication` 存在时用它，不存在时直接解析 `/proc/self/exe`
+  （Linux）/ `_NSGetExecutablePath`（macOS）。
+- **`build/qt.conf` 污染开发构建** ——
+  `cmake/BundleRuntime.cmake` 把打包用的 `qt.conf` 生成到二进制根目录。
+  Qt 会自动读取可执行文件同目录的 `qt.conf`，于是开发期直接跑
+  `./build/weldinspector` 时插件搜索路径被指向 `../lib/qt6/plugins`
+  （开发树上不存在）→ 同样 qFatal。改为生成到 `build/package/`。
+- **`MainWindow` 的 `signals:` 段位置** ——
+  把它插在 public 成员中间会让 moc 把后面的 `loadDetector` 当成信号，
+  在 `mocs_compilation.cpp` 生成 stub，与真定义撞
+  `multiple definition of weld::MainWindow::loadDetector`。移到 public 段之后。
+
+### DR 子系统内部修复
+
+- **W/L 默认窗位偏暗半级** ——
+  `65535 / 2` 的整数除法得 32767，正确中点是 `(65535 + 1) / 2 = 32768`。
+  与截图里的 `L:32768` 也对不上。
+- **`adjustWidth` / `adjustLevel` 会原地踏步** ——
+  `W=5, ×0.9 → round(4.5) = 5`，返回 false 且 W 再也不变。
+  「连点增加对比度」看起来完全没反应，且永远走不到 W 的下限 1。
+  现在保证每次调用都有 ±1 的进展。
+- **坐标换算忽略滚动偏移** ——
+  `viewToImage` / `imageToView` 原本用 `transform()`（只有缩放），
+  图一滚起来读数就全错。而「显示全图 → 滚动 → 吸管读数」正是评片最常见的
+  动作序列。改用 `viewportTransform()`。
+- **缩放锚点补偿完全无效** ——
+  原写法「缩放后量漂移，再 `setValue(value + drift)`」：Qt 在 `scale()` 之后
+  自己就会按新变换重算滚动条位置，所以 drift 叠在一个被动过的基点上，
+  实测漂移 112.5px 纹丝不动。改为闭式解
+  `V_target = imageBefore * s_new - anchorView`，与 Qt 的内部调整无关。
+- **坐标换算截断到整数像素** ——
+  `mapToScene()` / `mapFromScene()` 只收整数 `QPoint`。
+  高 DPI 屏上鼠标坐标是物理像素，误差放大后吸管读点明显偏。
+  改用 `viewportTransform().map/inverted().map` 全浮点。
+- **「显示全图」在小图上会撑爆画布** ——
+  图标尺寸的图在 1600px 画布上适配得 zoom ≈ 25，超出 8.0 上限，
+  且用户既滚不回去也放不大。`fitToView` / `fitToWidth` 现在钳位。
+- **QSS 颜色静默串位** ——
+  `QString::arg` 的多参数重载把 `%(name)s` 按**出现顺序**绑定到 `%1..%N`，
+  加一个新占位符就会让颜色错位（选中态变成亮蓝，没人看得出是 bug）。
+  改为显式 `replace()`，加错名字会留下未替换的 `%(xxx)s`，可被单测抓到。
+- **`PixelSpacing(0.2, 0.2)` 被判为「未标定」** ——
+  构造函数默认值是 `Source::kDefault`，于是调用方明确传了真实间距，
+  `isPhysicalValid()` 仍返回 false，Geometry 一律拒绝换算。
+  改为默认 `kManual`（给了数值就是一次标定）。
+- **`ThumbnailCache` 析构后回调** ——
+  `FileTreePanel` 的滚动防抖定时器原本是函数内的 `static` 局部变量挂 `qApp`，
+  面板销毁后仍被唤醒并回调已析构的 `this`。改为挂 `this`。
+- **`QActionGroup` 前置声明不足以使用** ——
+  `ToolBarBuilder.h` 里只有指针，够用；但测试要调 `isExclusive()` /
+  `actions()`，必须显式 `#include <QActionGroup>`。
+
+### 已知限制（M1 范围内的有意取舍）
+
+- `FileTreePanel::setDirectory()` **同步**扫描目录。283 项本地盘约十几毫秒，
+  可接受；但网络盘上会是几百毫秒，M3 必须换成后台线程 + `QFutureWatcher`。
+- `io/Loader` 是接口桩，M1 不解码任何影像。因此工作台选中文件只更新文件名。
+- 图标用 `QStyle::standardIcon` 兜底（M1 不带 SVG 资源）。
+- 旋转/镜像已接入 `ImageCanvas`（90° 步进 + 水平/垂直镜像），
+  但**标注坐标的同步变换**尚未接线 —— `rebuildTransformedImage()` 只重排像素。
+  标注系统 M5 落地时，必须让每个标注的点跟着走同样的映射，否则框会留在原地。
+  `Geometry::rotateQuarter` / `mirrorHorizontal` / `mirrorVertical` 已就位。
+- 无标注系统，`PropertyPanel` 的标注列表恒为空 —— M5。
+- 无 `QUndoStack` —— M4。
+- W/L 拖拽（鼠标直接改 W/L）尚未接入 —— M4 的窗宽窗位工具。
+  M1 只有工具栏上的加减对比度/亮度按钮。

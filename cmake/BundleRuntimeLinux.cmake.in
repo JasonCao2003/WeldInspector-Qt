@@ -1,0 +1,132 @@
+# 由 cmake/BundleRuntime.cmake 用 configure_file 生成；安装阶段执行。
+# 不要手工编辑本文件；改 .in 源文件。
+#
+# 目标：把 exe 依赖的非系统共享库收进 <prefix>/lib，并用 patchelf 写死 RPATH，
+#       让绿色包在没装 Qt / ONNX Runtime / GDCM 的机器上解压即用。
+
+set(_weld_prefix "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+set(_weld_bindir "${_weld_prefix}/@CMAKE_INSTALL_BINDIR@")
+set(_weld_libdir "${_weld_prefix}/@CMAKE_INSTALL_LIBDIR@")
+set(_weld_plugdir "${_weld_libdir}/qt6/plugins")
+set(_weld_exe "${_weld_bindir}/weldinspector")
+
+if(NOT EXISTS "${_weld_exe}")
+    message(FATAL_ERROR "找不到已安装的 weldinspector：${_weld_exe}")
+endif()
+
+file(MAKE_DIRECTORY "${_weld_libdir}")
+
+# 引号包成单个参数，避免路径里有空格时被 set 拆散。
+set(_weld_search_dirs "@WELD_BUNDLE_SEARCH_DIRS@")
+
+set(_weld_plugin_libs "")
+if(EXISTS "${_weld_plugdir}")
+    file(GLOB_RECURSE _weld_plugin_libs "${_weld_plugdir}/*.so")
+endif()
+
+file(GET_RUNTIME_DEPENDENCIES
+    EXECUTABLES "${_weld_exe}"
+    LIBRARIES ${_weld_plugin_libs}
+    RESOLVED_DEPENDENCIES_VAR _weld_resolved
+    UNRESOLVED_DEPENDENCIES_VAR _weld_unresolved
+    DIRECTORIES ${_weld_search_dirs}
+                /usr/lib /usr/lib64 /lib /lib64
+                /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu
+                /usr/lib/aarch64-linux-gnu /lib/aarch64-linux-gnu
+    PRE_EXCLUDE_REGEXES "ld-linux.*"
+    POST_EXCLUDE_REGEXES
+        # ---- glibc / 编译器运行库：必须用目标系统那份，打包了反而崩 ----
+        ".*/libc\\.so.*" ".*/libm\\.so.*" ".*/libmvec\\.so.*"
+        ".*/libdl\\.so.*" ".*/libpthread\\.so.*" ".*/librt\\.so.*"
+        ".*/libutil\\.so.*" ".*/libanl\\.so.*" ".*/libresolv\\.so.*"
+        ".*/libnsl\\.so.*" ".*/libcrypt\\.so.*"
+        ".*/libgcc_s\\.so.*" ".*/libstdc\\+\\+\\.so.*"
+        ".*/ld-linux.*"
+        # ---- 图形栈：OpenGL / X11 / Wayland ----
+        ".*/libGL.*" ".*/libEGL.*" ".*/libOpenGL.*" ".*/libGLX.*"
+        ".*/libGLdispatch.*" ".*/libgbm.*" ".*/libdrm.*" ".*/libvulkan.*"
+        ".*/libX.*" ".*/libxcb.*" ".*/libxkbcommon.*" ".*/libwayland.*"
+        ".*/libICE.*" ".*/libSM.*"
+        # ---- GTK / 桌面集成：platformthemes 插件会拖进一整串 GTK 依赖，
+        #      这些必须用目标系统那份（与 linuxdeploy 同策略）。----
+        ".*/libgtk.*" ".*/libgdk.*" ".*/libgdk_pixbuf.*"
+        ".*/libglib.*" ".*/libgobject.*" ".*/libgio.*"
+        ".*/libgmodule.*" ".*/libgthread.*"
+        ".*/libpango.*" ".*/libpangocairo.*" ".*/libcairo.*"
+        ".*/libatk.*" ".*/libharfbuzz.*" ".*/libfreetype.*"
+        ".*/libfontconfig.*" ".*/libpixman.*" ".*/libepoxy.*"
+        ".*/libglycin.*" ".*/libjson-glib.*" ".*/libgudev.*"
+        ".*/libwacom.*" ".*/libinput.*" ".*/libmtdev.*" ".*/libts\\.so.*"
+        ".*/libseccomp.*" ".*/libdconf.*" ".*/libportal.*" ".*/liblcms.*"
+        ".*/libthai.*" ".*/libdatrie.*" ".*/libtinysparql.*"
+        ".*/libgcrypt.*" ".*/libgpg-error.*"
+        # 注意：libjpeg / libwebp / libpng / libz / liblzma 等**要随包**
+        # （libtiff/GDCM 直接依赖，且 20.04 与 22.04 的 soname 不一致），
+        # 所以这里不能排除。
+        # ---- 其余系统集成 ----
+        ".*/libdbus.*" ".*/libsystemd.*" ".*/libudev.*" ".*/libselinux.*"
+        ".*/libmount.*" ".*/libblkid.*" ".*/libcups.*"
+        ".*/libtinfo.*" ".*/libncurses.*"
+        ".*/libkrb5.*" ".*/libk5crypto.*" ".*/libcom_err.*"
+        ".*/libgssapi.*" ".*/libkeyutils.*"
+    )
+
+# ⚠️ 不能用 file(INSTALL TYPE SHARED_LIBRARY)：当解析结果本身是符号链接
+#    （/usr/lib/libtiff.so.6 -> libtiff.so.6.3.0）时，它只建链接不拷实体，
+#    产出一堆断链。这里显式「拷 REALPATH 实体 + 按 DT_NEEDED 名建 SONAME 链接」。
+foreach(_weld_lib IN LISTS _weld_resolved)
+    get_filename_component(_weld_real "${_weld_lib}" REALPATH)
+    if(NOT EXISTS "${_weld_real}")
+        message(WARNING "依赖实体不存在，跳过：${_weld_lib} -> ${_weld_real}")
+        continue()
+    endif()
+    file(INSTALL DESTINATION "${_weld_libdir}" TYPE FILE FILES "${_weld_real}")
+
+    get_filename_component(_weld_soname "${_weld_lib}" NAME)
+    get_filename_component(_weld_realname "${_weld_real}" NAME)
+    if(NOT _weld_soname STREQUAL _weld_realname)
+        file(CREATE_LINK "${_weld_realname}"
+             "${_weld_libdir}/${_weld_soname}" SYMBOLIC)
+    endif()
+endforeach()
+
+if(_weld_unresolved)
+    message(STATUS "未随包提供的依赖（应全部是目标系统自带的系统库）：")
+    foreach(_weld_missing IN LISTS _weld_unresolved)
+        message(STATUS "    ${_weld_missing}")
+    endforeach()
+endif()
+
+# ---------------------------------------------------------------------------
+# RPATH：Qt 插件是 dlopen 进来的，不会继承 exe 的 RPATH，
+#        所以每个随包 .so 都要自己写死搜索路径。
+# ---------------------------------------------------------------------------
+set(_weld_patchelf "@WELD_PATCHELF@")
+if(_weld_patchelf AND EXISTS "${_weld_patchelf}")
+    file(GLOB _weld_bundled_libs "${_weld_libdir}/*.so*")
+    foreach(_weld_bundled IN LISTS _weld_bundled_libs)
+        execute_process(COMMAND "${_weld_patchelf}" --set-rpath "$ORIGIN" "${_weld_bundled}"
+                        ERROR_QUIET)
+    endforeach()
+
+    foreach(_weld_binary "${_weld_exe}" "${_weld_bindir}/weldinspector_console")
+        if(EXISTS "${_weld_binary}")
+            execute_process(COMMAND "${_weld_patchelf}"
+                            --set-rpath "$ORIGIN/../@CMAKE_INSTALL_LIBDIR@" "${_weld_binary}"
+                            ERROR_QUIET)
+        endif()
+    endforeach()
+
+    if(EXISTS "${_weld_plugdir}")
+        file(GLOB_RECURSE _weld_plugin_so "${_weld_plugdir}/*.so")
+        foreach(_weld_plugin IN LISTS _weld_plugin_so)
+            # 插件位于 lib/qt6/plugins/<sub>/，往上三层就是 lib/。
+            execute_process(COMMAND "${_weld_patchelf}"
+                            --set-rpath "$ORIGIN/../../.." "${_weld_plugin}"
+                            ERROR_QUIET)
+        endforeach()
+    endif()
+else()
+    message(STATUS
+        "未找到 patchelf —— 产物请用随包启动脚本运行（脚本会设置 LD_LIBRARY_PATH / QT_PLUGIN_PATH）")
+endif()

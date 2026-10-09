@@ -1,0 +1,59 @@
+焊缝智能评片系统（单机版）—— Linux 绿色包使用说明
+======================================================
+
+一、运行环境
+------------
+* 64 位 Linux 桌面系统（X11），glibc 2.31 及以上。
+  已在 Ubuntu 20.04 / 22.04 上验证。
+* 无需预装 Qt、ONNX Runtime、GDCM、libtiff —— 运行库已随包提供。
+
+二、解压与启动
+--------------
+1. 解压到**任意可写目录**，例如：
+
+       tar -xzf WeldInspector-1.0.0-linux-x86_64.tar.gz
+       cd WeldInspector-1.0.0-linux-x86_64
+
+2. 双击目录里的「启动焊缝智能评片系统.sh」，或在终端执行：
+
+       ./启动焊缝智能评片系统.sh
+
+   也可以直接运行 ./bin/weldinspector（已写 RPATH + qt.conf）。
+
+三、首次使用
+------------
+* 程序会把数据库、影像副本、导出的报告放在用户数据目录：
+
+      ~/.local/share/weldinspector/
+
+  可用环境变量 WELDINSPECTOR_DATA_DIR 覆盖（参考 config.cpp）。
+* 模型文件（.onnx）默认不随包分发，约 393MB。把它放进
+
+      ~/.local/share/weldinspector/models/
+
+  程序启动时会自动扫描该目录。
+
+四、自检
+--------
+不打开界面的自检（排查依赖问题用）：
+
+    ./启动焊缝智能评片系统.sh --selftest
+
+或把结果写到文件：
+
+    ./启动焊缝智能评片系统.sh --selftest-json /tmp/weld-selftest.json
+
+自检会报告 Qt 版本、ONNX Runtime、GDCM（DICOM 解码）、中文字体等状态。
+
+五、安装到系统菜单（可选）
+--------------------------
+把 share/applications/weldinspector.desktop 复制到 ~/.local/share/applications/，
+把 share/icons/hicolor/256x256/apps/weldinspector.png 复制到
+~/.local/share/icons/hicolor/256x256/apps/ 即可出现在应用菜单里。
+（Exec=weldinspector 需要 bin/ 在 PATH 中，或改成启动脚本的绝对路径。）
+
+六、许可证
+----------
+本产品包含 Qt 6、ONNX Runtime、GDCM、libtiff、SQLite、nlohmann/json、思源黑体等
+第三方组件，各组件许可证全文见 share/weldinspector/LICENSES/。
+Qt 以动态链接方式使用（LGPL-3.0），随包提供可替换的库文件。

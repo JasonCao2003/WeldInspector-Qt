@@ -1,0 +1,38 @@
+# 由 cmake/BundleRuntime.cmake 用 configure_file 生成；安装阶段执行。
+# 不要手工编辑本文件；改 .in 源文件。
+#
+# windeployqt（见 Install.cmake）已经把 Qt 运行库与插件摆到 bin/，
+# 这里补上其余 DLL：ONNX Runtime、vcpkg 提供的 GDCM / libtiff 等。
+
+set(_weld_prefix "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+set(_weld_bindir "${_weld_prefix}/@CMAKE_INSTALL_BINDIR@")
+set(_weld_exe "${_weld_bindir}/weldinspector.exe")
+
+if(NOT EXISTS "${_weld_exe}")
+    message(FATAL_ERROR "找不到已安装的 weldinspector.exe：${_weld_exe}")
+endif()
+
+set(_weld_search_dirs "@WELD_BUNDLE_SEARCH_DIRS@")
+
+file(GET_RUNTIME_DEPENDENCIES
+    EXECUTABLES "${_weld_exe}"
+    RESOLVED_DEPENDENCIES_VAR _weld_resolved
+    UNRESOLVED_DEPENDENCIES_VAR _weld_unresolved
+    DIRECTORIES ${_weld_search_dirs}
+    PRE_EXCLUDE_REGEXES "api-ms-.*" "ext-ms-.*"
+    POST_EXCLUDE_REGEXES
+        ".*[Ss]ystem32.*"
+        ".*[Ss]ys[Ww][Oo][Ww]64.*"
+    )
+
+foreach(_weld_lib IN LISTS _weld_resolved)
+    message(STATUS "随包 DLL: ${_weld_lib}")
+    file(INSTALL DESTINATION "${_weld_bindir}" TYPE SHARED_LIBRARY FILES "${_weld_lib}")
+endforeach()
+
+if(_weld_unresolved)
+    message(STATUS "未解析的运行库（应为系统 DLL）：")
+    foreach(_weld_missing IN LISTS _weld_unresolved)
+        message(STATUS "    ${_weld_missing}")
+    endforeach()
+endif()

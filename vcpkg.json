@@ -1,0 +1,12 @@
+{
+  "name": "weldinspector",
+  "version": "1.0.0",
+  "description": "焊缝智能评片系统（单机版）—— Windows 构建的第三方依赖清单",
+  "homepage": "https://example.invalid/weldinspector",
+  "dependencies": [
+    "gdcm",
+    "tiff",
+    "sqlite3",
+    "nlohmann-json"
+  ]
+}
