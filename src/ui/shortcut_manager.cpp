@@ -120,7 +120,7 @@ bool ShortcutManager::setSequence(const QString& id, const QKeySequence& sequenc
     if (it->action->shortcut() == sequence) return false;
 
     // ⚠️ 快捷键的生效范围必须是 WidgetWithChildrenShortcut，不能是默认的
-    //    WindowShortcut：后者会让「在左栏备注框里按 Ctrl+R」触发工具栏的
+    //    WindowShortcut：后者会让「在属性面板的备注框里按 Ctrl+R」触发工具栏的
     //    「恢复原图」，把正在看的那张图的窗宽窗位全清掉。
     it->action->setShortcut(sequence);
     it->action->setShortcutContext(Qt::WidgetWithChildrenShortcut);

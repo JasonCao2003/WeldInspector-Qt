@@ -14,6 +14,7 @@
 #include <QHeaderView>
 #include <QHash>
 #include <QKeySequence>
+#include <QKeySequenceEdit>
 #include <QSet>
 #include <QFont>
 #include <QHBoxLayout>
@@ -200,7 +201,8 @@ void SettingsPage::buildUi() {
     auto* shortcutBox = new QGroupBox(QStringLiteral("快捷键"), content);
     auto* shortcutLayout = new QVBoxLayout(shortcutBox);
     auto* shortcutHint = new QLabel(
-        QStringLiteral("双击「快捷键」列可直接录制新按键；选中后按 Delete 清除绑定。\n"
+        QStringLiteral("点一下「快捷键」列里的输入框，然后直接按要用的组合键即可录制；\n"
+                       "框右侧的 ✕ 清除绑定。\n"
                        "Esc、空格、方向键等被保留为系统的退路，不允许改动。"),
         shortcutBox);
     shortcutHint->setWordWrap(true);
@@ -734,10 +736,30 @@ void SettingsPage::onDeleteRule() {
 
 void SettingsPage::reloadShortcuts() {
     if (tableShortcuts_ == nullptr || mw_ == nullptr || mw_->shortcuts() == nullptr) return;
+    // ⚠️ 重建表格会改单元格，必须挡住信号 —— 否则「程序性改动 → 触发信号
+    //    → 又改单元格」成环。重入闸与信号闸两道都留着。
+    //
+    //    历史：这套表格曾经用「改单元格文本」当编辑入口，而
+    //    refreshShortcutConflicts() 又会改单元格**样式** —— 样式改动同样发
+    //    cellChanged，于是 改样式 → 槽 → 改样式 → … 无限递归到栈溢出，
+    //    点一下「设置」就闪退。现在编辑走 QKeySequenceEdit 的
+    //    keySequenceChanged，渲染只管渲染，两条路不再互相触发。
+    if (updatingShortcuts_) return;
+    const QSignalBlocker blocker(tableShortcuts_);
+
     ShortcutManager* manager = mw_->shortcuts();
 
-    // ⚠️ 重建前先清空。不清的话每 reload 一次行数就翻一倍。
+    // ⚠️ 必须先清空**控件**再清行。setRowCount(0) 不会删除 setCellWidget
+    //    装进去的控件 —— 它们会作为表格的子控件一直留着，反复切换页面时
+    //    越积越多，而且旧控件上还挂着指向已失效行的 lambda。
+    for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
+        if (QWidget* widget = tableShortcuts_->cellWidget(row, 1)) {
+            tableShortcuts_->removeCellWidget(row, 1);
+            widget->deleteLater();
+        }
+    }
     tableShortcuts_->setRowCount(0);
+
     const QStringList ids = manager->actionIds();
     tableShortcuts_->setRowCount(ids.size());
 
@@ -749,50 +771,38 @@ void SettingsPage::reloadShortcuts() {
         nameItem->setData(Qt::UserRole, id);
         tableShortcuts_->setItem(row, 0, nameItem);
 
-        auto* sequenceItem = new QTableWidgetItem(
-            manager->current(id).toString(QKeySequence::NativeText));
-        const bool editable = manager->isCustomizable(id);
-        if (editable) {
-            // 只在可编辑的单元格上挂提示，免得用户录半天才发现不让改。
-            sequenceItem->setFlags((sequenceItem->flags() & ~Qt::ItemIsEditable) |
-                                   Qt::ItemIsEditable);
-        } else {
-            sequenceItem->setFlags(sequenceItem->flags() & ~Qt::ItemIsEditable);
-            sequenceItem->setToolTip(QStringLiteral("该按键被保留，不允许改动"));
-            sequenceItem->setForeground(QColor(dr::Theme::Dark::kDisabled));
-            nameItem->setForeground(QColor(dr::Theme::Dark::kDisabled));
+        if (manager->isCustomizable(id)) {
+            // ⚠️ 用 QKeySequenceEdit 而**不是**「把快捷键当文本填进单元格」。
+            //    后者要求用户自己拼 "Ctrl+Alt+Shift+F9" 这种字符串 ——
+            //    拼错一个词就静默失效；而且它把「改单元格文本」当成编辑
+            //    信号，程序性改动（改颜色、改提示）会触发同一条路径，
+            //    一不小心就成环 —— 这个坑踩过一次，点「设置」直接闪退。
+            //    QKeySequenceEdit 让用户**直接按键**，也把编辑和渲染分开。
+            auto* editor = new QKeySequenceEdit(manager->current(id), tableShortcuts_);
+            editor->setClearButtonEnabled(true);
+            connect(editor, &QKeySequenceEdit::keySequenceChanged, this,
+                    [this, id](const QKeySequence& sequence) {
+                        if (updatingShortcuts_) return;
+                        if (mw_ == nullptr || mw_->shortcuts() == nullptr) return;
+                        mw_->shortcuts()->setSequence(id, sequence);
+                        mw_->shortcuts()->save();
+                        // 冲突提示要跟着刷新；本函数全程挡信号，不会回环。
+                        refreshShortcutConflicts();
+                    });
+            tableShortcuts_->setCellWidget(row, 1, editor);
+            continue;
         }
-        tableShortcuts_->setItem(row, 1, sequenceItem);
-        // 记下出厂默认，冲突提示里要显示「默认是哪个键」。
-        sequenceItem->setData(Qt::UserRole,
-                              manager->defaultSequence(id).toString(QKeySequence::NativeText));
+
+        // 保留键：只读文本，不给录制控件。
+        auto* locked = new QTableWidgetItem(
+            tr("%1（保留，不可更改）")
+                .arg(manager->current(id).toString(QKeySequence::NativeText)));
+        locked->setFlags(locked->flags() & ~Qt::ItemIsEditable);
+        locked->setForeground(QColor(dr::Theme::Dark::kDisabled));
+        locked->setToolTip(tr("Esc / 空格 / 方向键等是系统的退路，不允许改动"));
+        tableShortcuts_->setItem(row, 1, locked);
     }
 
-    connect(tableShortcuts_, &QTableWidget::cellChanged, this,
-            &SettingsPage::onShortcutEdited, Qt::UniqueConnection);
-    refreshShortcutConflicts();
-}
-
-void SettingsPage::onShortcutEdited() {
-    if (tableShortcuts_ == nullptr || mw_ == nullptr || mw_->shortcuts() == nullptr) return;
-    ShortcutManager* manager = mw_->shortcuts();
-
-    // ⚠️ 录制期间 tableShortcuts_ 也会被改写，cellChanged 会递归进来。
-    //    用 blockSignals 掐断，否则会在写第一列时就触发一次无意义的
-    //    全表回写。
-    tableShortcuts_->blockSignals(true);
-    for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
-        QTableWidgetItem* nameItem = tableShortcuts_->item(row, 0);
-        QTableWidgetItem* sequenceItem = tableShortcuts_->item(row, 1);
-        if (nameItem == nullptr || sequenceItem == nullptr) continue;
-        const QString id = nameItem->data(Qt::UserRole).toString();
-        const QKeySequence sequence =
-            QKeySequence::fromString(sequenceItem->text(), QKeySequence::NativeText);
-        manager->setSequence(id, sequence);
-    }
-    tableShortcuts_->blockSignals(false);
-
-    manager->save();
     refreshShortcutConflicts();
 }
 
@@ -814,58 +824,62 @@ int SettingsPage::refreshShortcutConflicts() {
         mw_->shortcuts() == nullptr) {
         return 0;
     }
+    // ⚠️ 本函数只做**程序性**的样式改写，不是用户编辑。必须挡信号 ——
+    //    曾经因为不挡而「改样式 → 触发自己的槽 → 又改样式」无限递归，
+    //    栈溢出，点一下「设置」就闪退。
+    const QSignalBlocker blocker(tableShortcuts_);
+
     ShortcutManager* manager = mw_->shortcuts();
     const QHash<QString, QStringList> conflicts = manager->conflicts();
 
-    // 先清掉上一次的高亮，否则冲突修好之后红色还留着。
-    for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
-        if (QTableWidgetItem* item = tableShortcuts_->item(row, 1)) {
-            item->setBackground(QBrush());
-            item->setToolTip(item->text());
-        }
-        if (QTableWidgetItem* item = tableShortcuts_->item(row, 0)) {
-            item->setBackground(QBrush());
-        }
-    }
+    const QString normalStyle;
+    const QString conflictStyle =
+        QStringLiteral("QKeySequenceEdit { background-color: %1; }")
+            .arg(QString::fromLatin1(dr::Theme::Dark::kAccentHover));
 
     for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
         QTableWidgetItem* nameItem = tableShortcuts_->item(row, 0);
-        QTableWidgetItem* sequenceItem = tableShortcuts_->item(row, 1);
-        if (nameItem == nullptr || sequenceItem == nullptr) continue;
+        if (nameItem == nullptr) continue;
         const QString id = nameItem->data(Qt::UserRole).toString();
-        if (!conflicts.contains(id)) continue;
+        const bool conflicted = conflicts.contains(id);
 
-        // ⚠️ 冲突必须**显式标红并说清和谁撞了**。Qt 对同键多动作不报错，
-        //    只是其中一个永远不触发 —— 用户会以为「这个按钮坏了」，
-        //    而界面上完全看不出原因。
-        const QColor warning(0xC0, 0x39, 0x2B);
-        nameItem->setBackground(QBrush(warning));
-        sequenceItem->setBackground(QBrush(warning));
-        sequenceItem->setToolTip(QStringLiteral("与「%1」冲突，该键只会触发其中一个")
-                                     .arg(conflicts.value(id).join(QStringLiteral("」「"))));
+        nameItem->setBackground(conflicted ? QBrush(QColor(dr::Theme::Dark::kAccentHover))
+                                           : QBrush());
+        if (auto* editor = qobject_cast<QKeySequenceEdit*>(
+                tableShortcuts_->cellWidget(row, 1))) {
+            editor->setStyleSheet(conflicted ? conflictStyle : normalStyle);
+            editor->setToolTip(
+                conflicted
+                    ? tr("与「%1」冲突 —— 该键只会触发其中一个").arg(
+                          conflicts.value(id).join(QStringLiteral("」「")))
+                    : QString());
+        }
     }
 
     if (conflicts.isEmpty()) {
-        labelShortcutStatus_->setText(QStringLiteral("没有冲突。"));
+        labelShortcutStatus_->setText(tr("没有冲突。"));
         labelShortcutStatus_->setStyleSheet(QString());
     } else {
-        // 去重：A 和 B 冲突会各报一次，展示时只说一遍。
-        QSet<QString> reported;
+        // ⚠️ 按**冲突组**去重，不是按 id。A 与 B 相撞时两边都会出现在
+        //    conflicts 里，按 id 去重会把同一组报两遍
+        //    （「A 与 B」+「B 与 A」），用户以为有两处冲突。
+        QSet<QString> reportedGroups;
         QStringList lines;
         for (auto it = conflicts.constBegin(); it != conflicts.constEnd(); ++it) {
-            const QString key = it.key();
-            if (reported.contains(key)) continue;
-            reported.insert(key);
-            lines << QStringLiteral("「%1」与「%2」")
-                         .arg(manager->displayName(key),
-                              it.value().join(QStringLiteral("」「")));
+            QStringList members{manager->displayName(it.key())};
+            members << it.value();
+            members.sort();
+            const QString key = members.join(QLatin1Char('\u0001'));
+            if (reportedGroups.contains(key)) continue;
+            reportedGroups.insert(key);
+            lines << tr("「%1」").arg(members.join(QStringLiteral("」「")));
         }
         labelShortcutStatus_->setText(
-            QStringLiteral("有 %1 组快捷键冲突，冲突的按键只会触发其中一个：\n%2")
+            tr("有 %1 组快捷键冲突，冲突的按键只会触发其中一个：\n%2")
                 .arg(lines.size())
                 .arg(lines.join(QStringLiteral("\n"))));
         labelShortcutStatus_->setStyleSheet(
-            QStringLiteral("color: %1;").arg(dr::Theme::Dark::kAccentHover));
+            QStringLiteral("color: %1;").arg(QString::fromLatin1(dr::Theme::Dark::kAccentHover)));
     }
     return conflicts.size();
 }

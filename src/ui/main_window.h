@@ -1,7 +1,7 @@
 // 主窗口与左侧导航。
 //
 // 对应 Python 版 weldinspector/ui/main_window.py，行为逐条对齐。
-// 五个页面：**智能评片 / 人工复查 / 历史任务 / 日志 / 设置**。
+// 五个页面：**智能评片 / 人工复核 / 历史任务 / 日志 / 设置**。
 //
 // ⚠️ **模型实例挂在窗口上，不挂在任何页面上**。加载一次 ONNX 要 1~2 秒、
 //    占 400MB 内存（detector_ 是 unique_ptr，见下）；页面之间来回切的时候
@@ -43,7 +43,7 @@ class SettingsPage;
 /// 所以顺序变了 nav、stack、_on_page_changed 三处要一起改。
 enum PageIndex {
     kPageDetection = 0,  ///< 智能评片
-    kPageReview = 1,     ///< 复核台（AI 结果的人工复核）
+    kPageReview = 1,     ///< 人工复核（AI 结果的人工复核）
     kPageHistory = 2,    ///< 历史任务
     kPageLogs = 3,       ///< 日志
     kPageSettings = 4,   ///< 设置
@@ -77,7 +77,7 @@ public:
 
     DetectionPage* detectionPage() const { return detectionPage_; }
 
-    /// 复核台（原「人工复查」页 + DR 评片工作台合并后的页面）。
+    /// 人工复核页。
     ReviewPage* reviewPage() const { return reviewPage_; }
 
     /// 当前所在页的下标（对应 kPage* 常量）。
@@ -89,18 +89,22 @@ public:
     /// 切到第 index 页（会自动触发该页的刷新钩子）。
     void gotoPage(int index);
 
-    /// 跳到「人工复查」页并载入指定影像。
+    /// 跳到「人工复核」页并载入指定影像。
     ///
     /// 复查页没落地时退化成「只切页」，并在状态栏说明原因 —— 总比点下去
     /// 毫无反应强。
     void gotoReviewImage(qint64 imageId);
 
-    /// 导出当前标注为 labelme JSON。
+    /// 另存为：图片（PNG / JPEG / BMP / TIFF）+ 同名标注 JSON。
     ///
-    /// 复查页在时走复查页（它持有用户的全部人工修正）；没落地时退回
-    /// 智能评片页当前影像的缺陷列表 —— 那份数据同样完整，只是少了
-    /// 「人工改过的」那一层，等复查页落地后本函数会自然改走 reviewPage_。
-    void exportCurrentLabelme();
+    /// ⚠️ 这是**唯一**的导出入口，转给人工复核的「另存为」—— 它持有用户
+    /// 的全部人工修正，而且一次写出图片 + JSON。
+    ///
+    /// 原先的做法是「复核页在时走复核页，否则退回智能评片页」，而那条
+    /// 退路只导 JSON 不导图。放在同一个菜单项下、名字也一样，用户拿到
+    /// 哪一份全看当时停在哪个页面上 —— 这类「同名不同物」的重复入口
+    /// 比没有入口更糟，已删除。
+    void saveAs();
 
     /// 在系统文件管理器里打开日志目录。
     void openLogsDirectory();
@@ -170,7 +174,7 @@ private:
     //    析构（double free）。跨文件只暴露指针、不暴露所有权。
     DetectionPage* detectionPage_ = nullptr;
     ReviewPage* reviewPage_ = nullptr;
-    /// 本次进入复核台是否带着指定影像（由 gotoReviewImage 置位）。
+    /// 本次进入人工复核是否带着指定影像（由 gotoReviewImage 置位）。
     /// 见 MainWindow::onPageChanged 里的说明。
     bool reviewImageRequested_ = false;
     ShortcutManager* shortcuts_ = nullptr;

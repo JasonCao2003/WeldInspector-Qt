@@ -22,7 +22,7 @@
 #include "ui/pages/detection_page.h"
 
 // ===========================================================================
-// 五个页面现在都已落地，人工复查 / 历史任务 / 日志 / 设置直接 include。
+// 五个页面现在都已落地，人工复核 / 历史任务 / 日志 / 设置直接 include。
 //
 // stack 里 1~4 号位曾经放过占位页 —— **页号必须和 nav 索引对齐**，
 // 否则 gotoPage(1) 会跳到不存在的 widget 上，各处 gotoPage 的行为都会错位。
@@ -34,7 +34,7 @@
 #include "ui/pages/settings_page.h"
 #include "ui/shortcut_manager.h"
 
-// DR 评片子系统：深色主题 + 复核台的控件（画布 / 属性面板 / 工具栏）。
+// DR 评片子系统：深色主题 + 人工复核的控件（画布 / 属性面板 / 工具栏）。
 #include "dr/ui/Theme.h"
 
 namespace weld {
@@ -55,7 +55,7 @@ struct NavEntry {
 constexpr NavEntry kNavEntries[kPageCount] = {
     {QT_TRANSLATE_NOOP("MainWindow", "智能评片"),
      QT_TRANSLATE_NOOP("MainWindow", "从导入图片到缺陷判定的完整流程")},
-    {QT_TRANSLATE_NOOP("MainWindow", "复核台"),
+    {QT_TRANSLATE_NOOP("MainWindow", "人工复核"),
      QT_TRANSLATE_NOOP("MainWindow", "核对 AI 检测结果：窗宽窗位 + 缺陷标注 + 评片记录")},
     {QT_TRANSLATE_NOOP("MainWindow", "历史任务"),
      QT_TRANSLATE_NOOP("MainWindow", "过往检测记录与结果回溯")},
@@ -168,11 +168,15 @@ void MainWindow::setupActions() {
     connect(importAction, &QAction::triggered, this, &MainWindow::importImages);
     fileMenu->addAction(importAction);
 
+    // ⚠️ 文案必须是**它实际做的事**。这一项以前叫「导出当前标注为 labelme
+    //    JSON」，现在走的是人工复核的「另存为」（图片 + JSON）。
+    //    名字不改的话，用户在菜单里点「导出 labelme JSON」，拿到的是
+    //    一张 PNG + 一份 JSON —— 而他会以为自己只导出了标注。
     QAction* exportAction =
-        new QAction(QCoreApplication::translate("MainWindow", "导出当前标注为 labelme JSON(&E)..."), this);
-    exportAction->setObjectName(QStringLiteral("ExportLabelme"));
+        new QAction(QCoreApplication::translate("MainWindow", "另存为图片 + 标注 JSON(&E)..."), this);
+    exportAction->setObjectName(QStringLiteral("SaveAsImage"));
     exportAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
-    connect(exportAction, &QAction::triggered, this, &MainWindow::exportCurrentLabelme);
+    connect(exportAction, &QAction::triggered, this, &MainWindow::saveAs);
     fileMenu->addAction(exportAction);
 
     fileMenu->addSeparator();
@@ -203,7 +207,7 @@ void MainWindow::setupShortcuts() {
     //    那时注册表里一条记录都没有，设置页会显示成一张空表。
     shortcuts_ = new ShortcutManager(this);
 
-    // 复核台的工具栏动作。objectName 在 ToolBarBuilder 里设好。
+    // 人工复核的工具栏动作。objectName 在 ToolBarBuilder 里设好。
     if (reviewPage_ != nullptr) {
         const dr::ToolBarBuilder::Actions& actions = reviewPage_->actions();
         for (QAction* action : {actions.view.fitInView,   actions.view.reset,
@@ -259,7 +263,7 @@ void MainWindow::showAbout() {
     QMessageBox::about(
         this, QCoreApplication::translate("MainWindow", "关于"),
         QCoreApplication::translate("MainWindow", "<b>%1</b> v%2<br><br>"
-              "单机版焊缝智能评片与人工复查工具。<br>"
+              "单机版焊缝智能评片与人工复核工具。<br>"
               "推理使用 ONNX Runtime，标注兼容 labelme 格式。")
             .arg(kAppName, QString::fromLatin1(kAppVersion)));
 }
@@ -289,15 +293,15 @@ void MainWindow::gotoReviewImage(qint64 imageId) {
     gotoPage(kPageReview);
 }
 
-void MainWindow::exportCurrentLabelme() {
-    // 复查页持有全部人工修正（改过的框、改过的等级），导出必须走它。
-    if (reviewPage_ != nullptr) {
-        reviewPage_->exportCurrent();
-        return;
-    }
-    // 退路：智能评片页当前影像的缺陷列表（只含 AI + 人工补录，
-    // 没有「人工改过」这一层）。
-    detectionPage_->exportCurrent();
+void MainWindow::saveAs() {
+    // ⚠️ **唯一**的导出入口：人工复核的「另存为」。
+    //    人工复核持有全部人工修正（改过的框、改过的等级），而且它一次
+    //    写出图片 + JSON。智能评片页原本还有一个「导出 labelme JSON」
+    //    按钮，只导 JSON 不导图 —— 两个入口导出的东西不一样，
+    //    已删除（见 DetectionPage 里的说明）。
+    //
+    //    没打开影像时 onExportAs() 会给出可操作的提示，这里不再做退路。
+    if (reviewPage_ != nullptr) reviewPage_->exportCurrent();
 }
 
 void MainWindow::openLogsDirectory() {

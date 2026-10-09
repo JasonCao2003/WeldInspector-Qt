@@ -42,7 +42,6 @@ private slots:
 
 private:
     void buildUi();
-    void reloadTable();
     /// 从库里重查当前筛选条件下的影像。
     void applyFilters();
 

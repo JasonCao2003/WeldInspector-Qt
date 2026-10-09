@@ -28,7 +28,6 @@
 #include "app/config.h"
 #include "app/logging.h"
 #include "core/decode.h"
-#include "core/labelme_json.h"
 #include "db/repository.h"
 #include "ui/infer_palette.h"
 #include "ui/main_window.h"
@@ -350,7 +349,7 @@ void DetectionPage::buildUi() {
     listImages_->setFixedWidth(210);
     splitter->addWidget(listImages_);
 
-    // 本页只看不画：画框是「人工复查」页的活。用户在这里误拖出一个框，
+    // 本页只看不画：画框是「人工复核」页的活。用户在这里误拖出一个框，
     // 会以为缺陷被改了。
     imageView_ = new ImageView(this);
     imageView_->setDrawEnabled(false);
@@ -392,7 +391,7 @@ QWidget* DetectionPage::buildDefectPanel() {
     tableDefects_->verticalHeader()->setVisible(false);
     tableDefects_->setSelectionBehavior(QAbstractItemView::SelectionBehavior::SelectRows);
     tableDefects_->setSelectionMode(QAbstractItemView::SelectionMode::SingleSelection);
-    // 缺陷字段是判据结果，不该能在表格里就地改 —— 改要走「人工复查」页，
+    // 缺陷字段是判据结果，不该能在表格里就地改 —— 改要走「人工复核」页，
     // 那里有完整的变更留痕。
     tableDefects_->setEditTriggers(QAbstractItemView::EditTrigger::NoEditTriggers);
     // 横向滚动条一出现就说明列宽算错了：面板固定 360px，5 列按权重分配即可。
@@ -406,15 +405,17 @@ QWidget* DetectionPage::buildDefectPanel() {
     layout->addWidget(lblGrade_);
 
     auto* btnRow = new QHBoxLayout();
-    btnReview_ = new QPushButton(QStringLiteral("人工复查"), panel);
+    btnReview_ = new QPushButton(QStringLiteral("人工复核"), panel);
     btnRow->addWidget(btnReview_);
     layout->addLayout(btnRow);
 
-    btnExport_ = new QPushButton(QStringLiteral("导出 labelme JSON"), panel);
-    layout->addWidget(btnExport_);
+    // ⚠️ 这里原本还有一个「导出 labelme JSON」按钮，已删除。
+    //    导出统一到人工复核的「另存为」—— 它一次写出**图片 + JSON**
+    //    （PNG / JPEG / BMP / TIFF 可选），而本页那个只导 JSON、不导图。
+    //    两个入口导出的东西不一样，用户拿到哪一份全看点在哪个页面上，
+    //    这类「同名不同物」的重复入口比没有入口更糟。
 
     connect(btnReview_, &QPushButton::clicked, this, &DetectionPage::gotoReview);
-    connect(btnExport_, &QPushButton::clicked, this, &DetectionPage::exportCurrent);
 
     return panel;
 }
@@ -1000,7 +1001,7 @@ void DetectionPage::refreshDefects(qint64 imageId) {
     //    不用担心「看一眼就改了库」。
     try {
         const JudgementResult judgement = mw_->repo().judgeImage(imageId);
-        lblGrade_->setText(QStringLiteral("按当前评定规则建议等级：<b>%1</b>（可在人工复查页调整）")
+        lblGrade_->setText(QStringLiteral("按当前评定规则建议等级：<b>%1</b>（可在人工复核页调整）")
                                .arg(judgement.grade));
     } catch (const std::exception&) {
         // 没选评定配置 / 规则表为空时 judgeImage 会抛。这不是错误 ——
@@ -1063,52 +1064,5 @@ void DetectionPage::gotoReview() {
     mw_->gotoReviewImage(items_.at(current_).imageId);
 }
 
-void DetectionPage::exportCurrent() {
-    if (current_ < 0 || current_ >= items_.size()) {
-        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一张图片。"));
-        return;
-    }
-
-    const qint64 imageId = items_.at(current_).imageId;
-    const QVariantMap record = mw_->repo().getImage(imageId);
-    if (record.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("导出失败"), QStringLiteral("影像记录不存在。"));
-        return;
-    }
-
-    // listDefects 返回 QVector<QVariantMap>（每行就是一条缺陷），
-    // 而 buildLabelme 要的正是这个类型 —— 不要退化成 QVariantList，
-    // 那样每行会变成一个「装着 map 的 QVariant」，字段全取不到。
-    const QVector<QVariantMap> defects = mw_->repo().listDefects(imageId, true);
-    const int width = record.value(QStringLiteral("width")).toInt();
-    const int height = record.value(QStringLiteral("height")).toInt();
-    const QJsonObject payload = buildLabelme(
-        record.value(QStringLiteral("file_name")).toString(), width, height, defects,
-        /*includeDeleted=*/true);
-
-    const QString suggested =
-        mw_->paths().exportsDir() + QLatin1Char('/') +
-        QFileInfo(record.value(QStringLiteral("file_name")).toString()).completeBaseName() +
-        QStringLiteral(".json");
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("导出 labelme JSON"),
-                                                     suggested, QStringLiteral("JSON (*.json)"));
-    if (path.isEmpty()) return;
-
-    try {
-        const QString written = writeLabelme(payload, path);
-        Logger::instance().app(
-            QStringLiteral("INFO"), QString::fromLatin1(kLogger),
-            QStringLiteral("导出 labelme JSON image_id=%1 标注=%2 文件=%3")
-                .arg(imageId)
-                .arg(defects.size())
-                .arg(written));
-        QMessageBox::information(
-            this, QStringLiteral("导出成功"),
-            QStringLiteral("已写入 %1 个标注：\n%2").arg(defects.size()).arg(written));
-    } catch (const std::exception& error) {
-        QMessageBox::critical(this, QStringLiteral("导出失败"),
-                              QString::fromUtf8(error.what()));
-    }
-}
 
 }  // namespace weld

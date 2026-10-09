@@ -7,8 +7,6 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QListWidget>
-#include <QPushButton>
 #include <QRadioButton>
 #include <QTabWidget>
 #include <QVBoxLayout>
@@ -189,14 +187,14 @@ QWidget* PropertyPanel::buildImageTab() {
     form->addRow(tr("黑度可用性"), labelDensity_);
     layout->addLayout(form);
 
-    layout->addWidget(new QLabel(tr("标注列表"), page));
-
-    listAnnotations_ = new QListWidget(page);
-    listAnnotations_->setToolTip(tr("点击定位到画布上的对应标注"));
-    layout->addWidget(listAnnotations_, 1);
-
-    connect(listAnnotations_, &QListWidget::currentRowChanged, this,
-            &PropertyPanel::annotationSelected);
+    // ⚠️ 这里原本还有一个「标注列表」。已删除：它与右栏「缺陷复核」页的
+    //    缺陷表**是同一份数据**，而那个表既能选中又能定位到画布
+    //    （`DefectPanel::setSelectedIndex(index, /*scrollToRow=*/true)`）。
+    //    同一份东西列两遍，用户还得猜哪边才是「能操作的那个」。
+    //
+    //    它此前也只是**看起来能用**：`setAnnotationLabels()` 全项目只有
+    //    一处调用，传的还是空表；`annotationSelected` 没有任何接收者 ——
+    //    也就是说这个列表永远是空的，点了也不会有反应。
 
     return page;
 }
@@ -211,10 +209,12 @@ QWidget* PropertyPanel::buildSettingsTab() {
     form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
-    checkDark_ = new QCheckBox(tr("深色"), page);
-    checkDark_->setChecked(true);
-    checkDark_->setToolTip(tr("暗环境读片建议保持深色"));
-    form->addRow(tr("主题"), checkDark_);
+    // ⚠️ 这里原本有一个「主题：深色」勾选框。已删除 —— 它是个**点了没反应**
+    //    的开关：`darkThemeChanged` 既没有接收者，也没有被持久化，而程序
+    //    启动时无条件 `Theme::installDark()`（见 MainWindow 构造）。
+    //    一个不起作用的开关比没有开关更糟：用户会以为自己切过主题了。
+    //    浅色主题的调色板仍在 Theme 里（Prompt §七 要求），但**没有接线**，
+    //    见「待完善清单」。
 
     comboLanguage_ = new QComboBox(page);
     comboLanguage_->addItems(languageDisplayNames());
@@ -240,12 +240,13 @@ QWidget* PropertyPanel::buildSettingsTab() {
 
     layout->addLayout(form);
 
-    auto* shortcuts = new QPushButton(tr("查看 / 自定义快捷键"), page);
-    shortcuts->setToolTip(tr("列出全部快捷键并允许自定义"));
-    layout->addWidget(shortcuts);
+    // ⚠️ 这里原本有一个「查看 / 自定义快捷键」按钮。已删除 ——
+    //    `shortcutsRequested` 没有接收者，点了什么都不会发生；而左侧
+    //    导航的「设置」页里本来就有完整的快捷键表。同一个功能两个入口，
+    //    其中一个还是坏的，用户会先点到坏的那个。
+
     layout->addStretch(1);
 
-    connect(checkDark_, &QCheckBox::toggled, this, &PropertyPanel::darkThemeChanged);
     connect(comboLanguage_, &QComboBox::currentTextChanged, this,
             &PropertyPanel::languageChanged);
     connect(spinSpacing_, &QDoubleSpinBox::valueChanged, this,
@@ -253,7 +254,6 @@ QWidget* PropertyPanel::buildSettingsTab() {
     connect(checkCrosshair_, &QCheckBox::toggled, this,
             &PropertyPanel::crosshairVisibleChanged);
     connect(checkRuler_, &QCheckBox::toggled, this, &PropertyPanel::rulerSyncChanged);
-    connect(shortcuts, &QPushButton::clicked, this, &PropertyPanel::shortcutsRequested);
 
     return page;
 }
@@ -284,14 +284,6 @@ int PropertyPanel::currentTab() const { return tabs_->currentIndex(); }
 
 QString PropertyPanel::standard() const { return comboStandard_->currentText(); }
 
-QStringList PropertyPanel::standards() const {
-    QStringList out;
-    for (int i = 0; i < comboStandard_->count(); ++i) {
-        out << comboStandard_->itemText(i);
-    }
-    return out;
-}
-
 void PropertyPanel::setStandard(const QString& standard) {
     if (standard.isEmpty() || comboStandard_->currentText() == standard) return;
     // ⚠️ 区分「已在候选里」与「不在」：不在时要 insert 而不是只 setCurrentText，
@@ -319,6 +311,20 @@ void PropertyPanel::setNonConformCount(int count) {
     labelNonConformCount_->setText(QString::number(std::max(0, count)));
 }
 
+QString PropertyPanel::language() const { return comboLanguage_->currentText(); }
+
+void PropertyPanel::setLanguage(const QString& language) {
+    if (language.isEmpty()) return;
+
+    // 显示名与代码都收：显示名是下拉框里的值，代码是设置里存的。
+    // 只认一种的话，调用方得知道「这里到底要哪种」，传错就静默不生效。
+    int index = comboLanguage_->findText(language);
+    if (index < 0) {
+        index = comboLanguage_->findText(displayNameForCode(language));
+    }
+    if (index >= 0) comboLanguage_->setCurrentIndex(index);
+}
+
 // -- 图片工具 ----------------------------------------------------------------
 
 void PropertyPanel::setImage(const ImageData* image) {
@@ -340,38 +346,6 @@ void PropertyPanel::setWindowLevel(int windowWidth, int windowLevel) {
 void PropertyPanel::setDensityReading(const QString& text) {
     labelDensity_->setText(text.isEmpty() ? tr("未测量") : text);
 }
-
-void PropertyPanel::setAnnotationLabels(const QStringList& labels) {
-    const int previous = listAnnotations_->currentRow();
-    listAnnotations_->clear();
-    listAnnotations_->addItems(labels);
-    if (previous >= 0 && previous < labels.size()) {
-        listAnnotations_->setCurrentRow(previous);
-    }
-}
-
-int PropertyPanel::selectedAnnotation() const { return listAnnotations_->currentRow(); }
-
-// -- 设置 --------------------------------------------------------------------
-
-bool PropertyPanel::isDarkTheme() const { return checkDark_->isChecked(); }
-
-void PropertyPanel::setDarkTheme(bool dark) { checkDark_->setChecked(dark); }
-
-QString PropertyPanel::language() const { return comboLanguage_->currentText(); }
-
-void PropertyPanel::setLanguage(const QString& language) {
-    if (language.isEmpty()) return;
-
-    // 显示名与代码都收：显示名是下拉框里的值，代码是设置里存的。
-    // 只认一种的话，调用方得知道「这里到底要哪种」，传错就静默不生效。
-    int index = comboLanguage_->findText(language);
-    if (index < 0) {
-        index = comboLanguage_->findText(displayNameForCode(language));
-    }
-    if (index >= 0) comboLanguage_->setCurrentIndex(index);
-}
-
 double PropertyPanel::defaultPixelSpacing() const { return spinSpacing_->value(); }
 
 void PropertyPanel::setDefaultPixelSpacing(double millimeters) {

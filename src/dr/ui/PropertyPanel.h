@@ -19,7 +19,6 @@ class QComboBox;
 class QDoubleSpinBox;
 class QGroupBox;
 class QLabel;
-class QListWidget;
 class QRadioButton;
 class QTabWidget;
 
@@ -88,16 +87,14 @@ public:
     /// 电子黑度计工具已移除，这里只报告黑度还能不能算。
     void setDensityReading(const QString& text);
 
-    /// 设置标注列表（每项为 "<定性> @ <位置>"）。空列表会清空。
-    void setAnnotationLabels(const QStringList& labels);
-
-    /// 当前选中的标注下标；-1 表示未选。
-    int selectedAnnotation() const;
-
     // -- 设置 --------------------------------------------------------------
 
-    bool isDarkTheme() const;
-    void setDarkTheme(bool dark);
+    // ⚠️ 这里原本还有：
+    //      * 「深色主题」勾选框 —— 掉了没反应（无接收者、不持久化，
+    //        而启动时无条件 installDark）
+    //      * 「标注列表」+ 选中信号 —— 与右栏缺陷表是同一份数据，
+    //        且全项目只有一处调用、传的还是空表
+    //    两者都已删除，说明见 PropertyPanel.cpp。
 
     /// 语言代码："zh-TW" / "zh-CN" / "en"。
     QString language() const;
@@ -115,13 +112,10 @@ public:
 signals:
     void standardChanged(const QString& standard);
     void qualifiedChanged(bool qualified);
-    void annotationSelected(int index);
-    void darkThemeChanged(bool dark);
     void languageChanged(const QString& language);
     void defaultPixelSpacingChanged(double millimeters);
     void crosshairVisibleChanged(bool visible);
     void rulerSyncChanged(bool enabled);
-    void shortcutsRequested();
 
 private:
     void buildUi();
@@ -147,10 +141,8 @@ private:
     QLabel* labelSpacing_ = nullptr;
     QLabel* labelWindowLevel_ = nullptr;
     QLabel* labelDensity_ = nullptr;
-    QListWidget* listAnnotations_ = nullptr;
 
     // 设置
-    QCheckBox* checkDark_ = nullptr;
     QComboBox* comboLanguage_ = nullptr;
     QDoubleSpinBox* spinSpacing_ = nullptr;
     QCheckBox* checkCrosshair_ = nullptr;

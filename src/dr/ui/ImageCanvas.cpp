@@ -107,7 +107,7 @@ void ImageCanvas::setImage(const ImageData& image) {
 
     // ⚠️ 叠加框也必须清掉。留着上一张的缺陷框，用户会以为 AI 在新图上
     //    检出了同样的缺陷 —— 而实际上那些框属于上一张图、属于另一个
-    //    imageId。复核台会立刻按新 imageId 重设叠加框，但画布不该依赖
+    //    imageId。人工复核会立刻按新 imageId 重设叠加框，但画布不该依赖
     //    调用方记得清。
     overlays_.clear();
     selectedOverlay_ = -1;
@@ -1158,7 +1158,7 @@ void ImageCanvas::keyPressEvent(QKeyEvent* event) {
 }
 
 void ImageCanvas::focusOutEvent(QFocusEvent* event) {
-    // 画布失焦（用户去点左栏）时**不**取消标定 —— 用户的动线就是
+    // 画布失焦（用户去点属性面板）时**不**取消标定 —— 用户的动线就是
     // 「点按钮 → 到图上拉线」，中途点一下别处很常见。取消会让线白拉。
     QGraphicsView::focusOutEvent(event);
 }

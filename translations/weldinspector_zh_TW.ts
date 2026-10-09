@@ -4,7 +4,7 @@
     <name>weld::DefectPanel</name>
     <message>
         <location filename="../src/ui/review/DefectPanel.cpp" line="80" />
-        <location filename="../src/ui/review/DefectPanel.cpp" line="254" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="256" />
         <source>请从「智能评片」或「历史任务」打开一张影像</source>
         <translation>請從「智慧評片」或「歷史任務」開啟一張影像</translation>
     </message>
@@ -124,178 +124,178 @@
         <translation>匯出</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="161" />
-        <source>把当前影像的缺陷导出为 labelme JSON</source>
-        <translation>把當前影像的缺陷匯出為 labelme JSON</translation>
+        <location filename="../src/ui/review/DefectPanel.cpp" line="163" />
+        <source>导出当前影像（PNG / JPEG / BMP / TIFF）并附一份同名标注 JSON</source>
+        <translation>匯出當前影像（PNG / JPEG / BMP / TIFF）並附一份同名標註 JSON</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="168" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="170" />
         <source>变更历史</source>
         <translation>變更歷史</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="175" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="177" />
         <source>质量等级</source>
         <translation>質量等級</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="188" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="190" />
         <source>评定结论</source>
         <translation>評定結論</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="192" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="194" />
         <source>规则建议</source>
         <translation>規則建議</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="194" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="196" />
         <source>确认评定</source>
         <translation>確認評定</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="294" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="296" />
         <source>缺陷类别读取失败，无法修改类别</source>
         <translation>缺陷類別讀取失敗，無法修改類別</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="486" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="488" />
         <source>合格</source>
         <translation>合格</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="487" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="489" />
         <source>返修</source>
         <translation>返修</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="488" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="490" />
         <source>报废</source>
         <translation>報廢</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="489" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="491" />
         <source>待定</source>
         <translation>待定</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="545" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="547" />
         <source>保存失败：%1</source>
         <translation>儲存失敗：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="551" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="553" />
         <source>已保存修改</source>
         <translation>已儲存修改</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="557" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="559" />
         <source>提示</source>
         <translation>提示</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="566" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="568" />
         <source>已更新，复核记录已写入变更历史</source>
         <translation>已更新，複核記錄已寫入變更歷史</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="605" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="607" />
         <source>内容没有变化，未保存</source>
         <translation>內容沒有變化，未儲存</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="618" />
-        <location filename="../src/ui/review/DefectPanel.cpp" line="711" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="620" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="713" />
         <source>保存失败</source>
         <translation>儲存失敗</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="641" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="643" />
         <source>删除失败</source>
         <translation>刪除失敗</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="652" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="654" />
         <source>选中的缺陷未被删除，无需恢复</source>
         <translation>選中的缺陷未被刪除，無需恢復</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="659" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="661" />
         <source>恢复失败</source>
         <translation>恢復失敗</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="668" />
-        <location filename="../src/ui/review/DefectPanel.cpp" line="720" />
-        <location filename="../src/ui/review/DefectPanel.cpp" line="778" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="670" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="722" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="780" />
         <source>请先选择一张影像</source>
         <translation>請先選擇一張影像</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="671" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="673" />
         <source>请在图上拖拽出框以补录漏检（或按住 Alt 拖拽）</source>
         <translation>請在圖上拖拽出框以補錄漏檢（或按住 Alt 拖拽）</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="680" />
-        <location filename="../src/ui/review/DefectPanel.cpp" line="684" />
-        <location filename="../src/ui/review/DefectPanel.cpp" line="688" />
-        <location filename="../src/ui/review/DefectPanel.cpp" line="692" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="682" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="686" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="690" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="694" />
         <source>编辑框坐标</source>
         <translation>編輯框座標</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="698" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="700" />
         <source>坐标非法</source>
         <translation>座標非法</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="735" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="737" />
         <source>评定失败</source>
         <translation>評定失敗</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="742" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="744" />
         <source>已确认评定：%1</source>
         <translation>已確認評定：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="753" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="755" />
         <source>&lt;b&gt;%1&lt;/b&gt;</source>
         <translation>&lt;b&gt;%1&lt;/b&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="814" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="816" />
         <source>框已退化为零面积，未保存</source>
         <translation>框已退化為零面積，未儲存</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="834" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="836" />
         <source>已更新框位置（%1, %2）→（%3, %4）</source>
         <translation>已更新框位置（%1, %2）→（%3, %4）</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="850" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="852" />
         <source>删除失败：%1</source>
         <translation>刪除失敗：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="869" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="871" />
         <source>恢复失败：%1</source>
         <translation>恢復失敗：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="875" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="877" />
         <source>已恢复「%1」</source>
         <translation>已恢復「%1」</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="901" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="903" />
         <source>已补录漏检：%1</source>
         <translation>已補錄漏檢：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/review/DefectPanel.cpp" line="904" />
+        <location filename="../src/ui/review/DefectPanel.cpp" line="906" />
         <source>新增失败：%1</source>
         <translation>新增失敗：%1</translation>
     </message>
@@ -347,8 +347,8 @@
     </message>
     <message>
         <location filename="../src/ui/main_window.cpp" line="58" />
-        <source>复核台</source>
-        <translation>複核臺</translation>
+        <source>人工复核</source>
+        <translation>人工複核</translation>
     </message>
     <message>
         <location filename="../src/ui/main_window.cpp" line="59" />
@@ -396,77 +396,77 @@
         <translation>匯入圖片(&amp;I)...</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="172" />
-        <source>导出当前标注为 labelme JSON(&amp;E)...</source>
-        <translation>匯出當前標註為 labelme JSON(&amp;E)...</translation>
+        <location filename="../src/ui/main_window.cpp" line="176" />
+        <source>另存为图片 + 标注 JSON(&amp;E)...</source>
+        <translation>另存為圖片 + 標註 JSON(&amp;E)...</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="180" />
+        <location filename="../src/ui/main_window.cpp" line="184" />
         <source>退出(&amp;Q)</source>
         <translation>退出(&amp;Q)</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="186" />
+        <location filename="../src/ui/main_window.cpp" line="190" />
         <source>帮助(&amp;H)</source>
         <translation>幫助(&amp;H)</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="188" />
+        <location filename="../src/ui/main_window.cpp" line="192" />
         <source>关于(&amp;A)</source>
         <translation>關於(&amp;A)</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="193" />
+        <location filename="../src/ui/main_window.cpp" line="197" />
         <source>打开日志目录(&amp;L)</source>
         <translation>開啟日誌目錄(&amp;L)</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="236" />
+        <location filename="../src/ui/main_window.cpp" line="240" />
         <source>当前模型</source>
         <translation>當前模型</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="238" />
+        <location filename="../src/ui/main_window.cpp" line="242" />
         <source>默认置信度阈值</source>
         <translation>預設置信度閾值</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="244" />
+        <location filename="../src/ui/main_window.cpp" line="248" />
         <source>窗宽窗位与缩放</source>
         <translation>窗寬窗位與縮放</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="252" />
+        <location filename="../src/ui/main_window.cpp" line="256" />
         <source>就绪</source>
         <translation>就緒</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="260" />
+        <location filename="../src/ui/main_window.cpp" line="264" />
         <source>关于</source>
         <translation>關於</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="261" />
-        <source>&lt;b&gt;%1&lt;/b&gt; v%2&lt;br&gt;&lt;br&gt;单机版焊缝智能评片与人工复查工具。&lt;br&gt;推理使用 ONNX Runtime，标注兼容 labelme 格式。</source>
-        <translation>&lt;b&gt;%1&lt;/b&gt; v%2&lt;br&gt;&lt;br&gt;單機版焊縫智慧評片與人工複查工具。&lt;br&gt;推理使用 ONNX Runtime，標註相容 labelme 格式。</translation>
+        <location filename="../src/ui/main_window.cpp" line="265" />
+        <source>&lt;b&gt;%1&lt;/b&gt; v%2&lt;br&gt;&lt;br&gt;单机版焊缝智能评片与人工复核工具。&lt;br&gt;推理使用 ONNX Runtime，标注兼容 labelme 格式。</source>
+        <translation>&lt;b&gt;%1&lt;/b&gt; v%2&lt;br&gt;&lt;br&gt;單機版焊縫智慧評片與人工複核工具。&lt;br&gt;推理使用 ONNX Runtime，標註相容 labelme 格式。</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="359" />
+        <location filename="../src/ui/main_window.cpp" line="363" />
         <source>模型：未加载</source>
         <translation>模型：未載入</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="386" />
+        <location filename="../src/ui/main_window.cpp" line="390" />
         <source>模型：%1</source>
         <translation>模型：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="387" />
+        <location filename="../src/ui/main_window.cpp" line="391" />
         <source>模型：%1@%2</source>
         <translation>模型：%1@%2</translation>
     </message>
     <message>
-        <location filename="../src/ui/main_window.cpp" line="391" />
+        <location filename="../src/ui/main_window.cpp" line="395" />
         <source>默认阈值：%1</source>
         <translation>預設閾值：%1</translation>
     </message>
@@ -474,135 +474,110 @@
 <context>
     <name>weld::dr::PropertyPanel</name>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="79" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="77" />
         <source>评片信息</source>
         <translation>評片資訊</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="80" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="78" />
         <source>图片工具</source>
         <translation>圖片工具</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="81" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="79" />
         <source>设置</source>
         <translation>設定</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="119" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="117" />
         <source>评片依据的标准</source>
         <translation>評片依據的標準</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="120" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="118" />
         <source>标准</source>
         <translation>標準</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="123" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="121" />
         <source>结论</source>
         <translation>結論</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="126" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="124" />
         <source>合格</source>
         <translation>合格</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="127" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="125" />
         <source>不合格</source>
         <translation>不合格</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="129" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="127" />
         <source>本图评定为合格</source>
         <translation>本圖評定為合格</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="130" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="128" />
         <source>本图评定为不合格</source>
         <translation>本圖評定為不合格</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="134" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="132" />
         <source>判定</source>
         <translation>判定</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="141" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="139" />
         <source>缺陷标记</source>
         <translation>缺陷標記</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="142" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="140" />
         <source>不合项</source>
         <translation>不合項</translation>
     </message>
     <message>
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="173" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="174" />
         <location filename="../src/dr/ui/PropertyPanel.cpp" line="175" />
         <location filename="../src/dr/ui/PropertyPanel.cpp" line="176" />
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="177" />
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="178" />
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="326" />
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="327" />
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="328" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="332" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="333" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="334" />
         <source>—</source>
         <translation>—</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="179" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="177" />
         <source>未标定</source>
         <translation>未標定</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="181" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="179" />
         <source>图像尺寸</source>
         <translation>影像尺寸</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="182" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="180" />
         <source>位深</source>
         <translation>位深</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="183" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="181" />
         <source>像素间距</source>
         <translation>畫素間距</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="184" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="182" />
         <source>当前 W/L</source>
         <translation>當前 W/L</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="189" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="187" />
         <source>黑度可用性</source>
         <translation>黑度可用性</translation>
-    </message>
-    <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="192" />
-        <source>标注列表</source>
-        <translation>標註列表</translation>
-    </message>
-    <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="195" />
-        <source>点击定位到画布上的对应标注</source>
-        <translation>點選定位到畫布上的對應標註</translation>
-    </message>
-    <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="214" />
-        <source>深色</source>
-        <translation>深色</translation>
-    </message>
-    <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="216" />
-        <source>暗环境读片建议保持深色</source>
-        <translation>暗環境讀片建議保持深色</translation>
-    </message>
-    <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="217" />
-        <source>主题</source>
-        <translation>主題</translation>
     </message>
     <message>
         <location filename="../src/dr/ui/PropertyPanel.cpp" line="221" />
@@ -645,32 +620,22 @@
         <translation>在畫布邊緣顯示 mm 刻度尺</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="243" />
-        <source>查看 / 自定义快捷键</source>
-        <translation>檢視 / 自定義快捷鍵</translation>
-    </message>
-    <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="244" />
-        <source>列出全部快捷键并允许自定义</source>
-        <translation>列出全部快捷鍵並允許自定義</translation>
-    </message>
-    <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="331" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="337" />
         <source>%1 × %2 px</source>
         <translation>%1 × %2 px</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="332" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="338" />
         <source>%1 bit</source>
         <translation>%1 bit</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="337" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="343" />
         <source>W:%1 L:%2</source>
         <translation>W:%1 L:%2</translation>
     </message>
     <message>
-        <location filename="../src/dr/ui/PropertyPanel.cpp" line="341" />
+        <location filename="../src/dr/ui/PropertyPanel.cpp" line="347" />
         <source>未测量</source>
         <translation>未測量</translation>
     </message>
@@ -683,24 +648,24 @@
         <translation>缺陷複核</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="131" />
+        <location filename="../src/ui/pages/review_page.cpp" line="135" />
         <source>未载入影像
 请从「智能评片」的检测结果，或「历史任务」的记录中打开一张影像</source>
         <translation>未載入影像
 請從「智慧評片」的檢測結果，或「歷史任務」的記錄中開啟一張影像</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="231" />
+        <location filename="../src/ui/pages/review_page.cpp" line="235" />
         <source>已取消像素间距标定</source>
         <translation>已取消畫素間距標定</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="277" />
+        <location filename="../src/ui/pages/review_page.cpp" line="281" />
         <source>界面语言</source>
         <translation>介面語言</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="278" />
+        <location filename="../src/ui/pages/review_page.cpp" line="282" />
         <source>界面语言已切换为「%1」。
 
 请重启程序使设置生效。</source>
@@ -709,226 +674,226 @@
 請重啟程式使設定生效。</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="280" />
+        <location filename="../src/ui/pages/review_page.cpp" line="284" />
         <source>界面语言已保存，重启后生效</source>
         <translation>介面語言已儲存，重啟後生效</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="335" />
+        <location filename="../src/ui/pages/review_page.cpp" line="338" />
         <source>请从「智能评片」或「历史任务」打开一张影像</source>
         <translation>請從「智慧評片」或「歷史任務」開啟一張影像</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="347" />
+        <location filename="../src/ui/pages/review_page.cpp" line="350" />
         <source>影像 #%1 不存在或已被删除</source>
         <translation>影像 #%1 不存在或已被刪除</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="373" />
+        <location filename="../src/ui/pages/review_page.cpp" line="376" />
         <source>该影像的文件已丢失，无法复核</source>
         <translation>該影像的檔案已丟失，無法複核</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="388" />
+        <location filename="../src/ui/pages/review_page.cpp" line="391" />
         <source>正在载入 %1 …</source>
         <translation>正在載入 %1 …</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="425" />
+        <location filename="../src/ui/pages/review_page.cpp" line="428" />
         <source>原图解码失败：%1（当前显示的是压缩预览，尺寸不可信）</source>
         <translation>原圖解碼失敗：%1（當前顯示的是壓縮預覽，尺寸不可信）</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="427" />
+        <location filename="../src/ui/pages/review_page.cpp" line="430" />
         <source>原图不可用，无法标定</source>
         <translation>原圖不可用，無法標定</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="443" />
+        <location filename="../src/ui/pages/review_page.cpp" line="446" />
         <source>间距已标定</source>
         <translation>間距已標定</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="443" />
+        <location filename="../src/ui/pages/review_page.cpp" line="446" />
         <source>间距未标定，黑度不可计算</source>
         <translation>間距未標定，黑度不可計算</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="449" />
+        <location filename="../src/ui/pages/review_page.cpp" line="452" />
         <source>原图就绪：%1×%2</source>
         <translation>原圖就緒：%1×%2</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="450" />
+        <location filename="../src/ui/pages/review_page.cpp" line="453" />
         <source>%1</source>
         <translation>%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="455" />
+        <location filename="../src/ui/pages/review_page.cpp" line="458" />
         <source>影像载入失败：%1</source>
         <translation>影像載入失敗：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="478" />
-        <location filename="../src/ui/pages/review_page.cpp" line="771" />
+        <location filename="../src/ui/pages/review_page.cpp" line="481" />
+        <location filename="../src/ui/pages/review_page.cpp" line="774" />
         <source>请先选择一张影像</source>
         <translation>請先選擇一張影像</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="512" />
+        <location filename="../src/ui/pages/review_page.cpp" line="515" />
         <source>新增漏检</source>
         <translation>新增漏檢</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="512" />
+        <location filename="../src/ui/pages/review_page.cpp" line="515" />
         <source>缺陷类别</source>
         <translation>缺陷類別</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="515" />
+        <location filename="../src/ui/pages/review_page.cpp" line="518" />
         <source>已取消新增</source>
         <translation>已取消新增</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="523" />
+        <location filename="../src/ui/pages/review_page.cpp" line="526" />
         <source>画布补录漏检</source>
         <translation>畫布補錄漏檢</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="531" />
+        <location filename="../src/ui/pages/review_page.cpp" line="534" />
         <source>移动框</source>
         <translation>移動框</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="539" />
+        <location filename="../src/ui/pages/review_page.cpp" line="542" />
         <source>画布拖拽校正框位置</source>
         <translation>畫布拖拽校正框位置</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="546" />
+        <location filename="../src/ui/pages/review_page.cpp" line="549" />
         <source>调整框大小</source>
         <translation>調整框大小</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="554" />
+        <location filename="../src/ui/pages/review_page.cpp" line="557" />
         <source>画布拖拽调整框大小</source>
         <translation>畫布拖拽調整框大小</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="576" />
+        <location filename="../src/ui/pages/review_page.cpp" line="579" />
         <source>请先从「智能评片」或「历史任务」打开一张影像，再使用「%1」</source>
         <translation>請先從「智慧評片」或「歷史任務」開啟一張影像，再使用「%1」</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="587" />
+        <location filename="../src/ui/pages/review_page.cpp" line="590" />
         <source>视图已还原</source>
         <translation>檢視已還原</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="600" />
+        <location filename="../src/ui/pages/review_page.cpp" line="603" />
         <source>正片显示</source>
         <translation>正片顯示</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="600" />
+        <location filename="../src/ui/pages/review_page.cpp" line="603" />
         <source>负片显示</source>
         <translation>負片顯示</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="604" />
+        <location filename="../src/ui/pages/review_page.cpp" line="607" />
         <source>水平镜像</source>
         <translation>水平映象</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="606" />
+        <location filename="../src/ui/pages/review_page.cpp" line="609" />
         <source>已水平镜像</source>
         <translation>已水平映象</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="609" />
+        <location filename="../src/ui/pages/review_page.cpp" line="612" />
         <source>逆时针旋转</source>
         <translation>逆時針旋轉</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="616" />
+        <location filename="../src/ui/pages/review_page.cpp" line="619" />
         <source>已逆时针旋转 90°</source>
         <translation>已逆時針旋轉 90°</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="620" />
+        <location filename="../src/ui/pages/review_page.cpp" line="623" />
         <source>顺时针旋转</source>
         <translation>順時針旋轉</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="622" />
+        <location filename="../src/ui/pages/review_page.cpp" line="625" />
         <source>已顺时针旋转 90°</source>
         <translation>已順時針旋轉 90°</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="636" />
+        <location filename="../src/ui/pages/review_page.cpp" line="639" />
         <source>灰度 %1　(%2, %3) px　距左上角 %4 mm</source>
         <translation>灰度 %1　(%2, %3) px　距左上角 %4 mm</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="642" />
+        <location filename="../src/ui/pages/review_page.cpp" line="645" />
         <source>灰度 %1　(%2, %3) px　（像素间距未标定，尺寸不可信）</source>
         <translation>灰度 %1　(%2, %3) px　（畫素間距未標定，尺寸不可信）</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="662" />
+        <location filename="../src/ui/pages/review_page.cpp" line="665" />
         <source>当前工具：%1</source>
         <translation>當前工具：%1</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="674" />
-        <source>直尺已打开，但像素间距未标定，画不出 mm 刻度。请在左栏「缺陷复核」页点击「间距标定」，或在属性面板里设置默认间距。</source>
-        <translation>直尺已開啟，但畫素間距未標定，畫不出 mm 刻度。請在左欄「缺陷複核」頁點選「間距標定」，或在屬性面板裡設定預設間距。</translation>
+        <location filename="../src/ui/pages/review_page.cpp" line="677" />
+        <source>直尺已打开，但像素间距未标定，画不出 mm 刻度。请在右栏「缺陷复核」页点击「间距标定」，或在属性面板里设置默认间距。</source>
+        <translation>直尺已開啟，但畫素間距未標定，畫不出 mm 刻度。請在右欄「缺陷複核」頁點選「間距標定」，或在屬性面板裡設定預設間距。</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="678" />
+        <location filename="../src/ui/pages/review_page.cpp" line="681" />
         <source>直尺已打开</source>
         <translation>直尺已開啟</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="678" />
+        <location filename="../src/ui/pages/review_page.cpp" line="681" />
         <source>直尺已关闭</source>
         <translation>直尺已關閉</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="692" />
+        <location filename="../src/ui/pages/review_page.cpp" line="695" />
         <source>原图尚未解码完成，无法标定</source>
         <translation>原圖尚未解碼完成，無法標定</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="698" />
-        <location filename="../src/ui/pages/review_page.cpp" line="718" />
+        <location filename="../src/ui/pages/review_page.cpp" line="701" />
+        <location filename="../src/ui/pages/review_page.cpp" line="721" />
         <source>已取消标定</source>
         <translation>已取消標定</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="703" />
+        <location filename="../src/ui/pages/review_page.cpp" line="706" />
         <source>请在图上沿一段已知尺寸拖出参考线（如像质计上的 100mm），松开后输入实际毫米数。Esc 取消。</source>
         <translation>請在圖上沿一段已知尺寸拖出參考線（如像質計上的 100mm），鬆開後輸入實際毫米數。Esc 取消。</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="714" />
+        <location filename="../src/ui/pages/review_page.cpp" line="717" />
         <source>像素间距标定</source>
         <translation>畫素間距標定</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="715" />
+        <location filename="../src/ui/pages/review_page.cpp" line="718" />
         <source>刚才那条参考线代表多少毫米？
 （测得 %1 像素）</source>
         <translation>剛才那條參考線代表多少毫米？
 （測得 %1 畫素）</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="729" />
+        <location filename="../src/ui/pages/review_page.cpp" line="732" />
         <source>标定数值可疑</source>
         <translation>標定數值可疑</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="730" />
+        <location filename="../src/ui/pages/review_page.cpp" line="733" />
         <source>算出的像素间距为 %1 mm/px，超出 DR 平板的常见范围（0.005 ~ 5 mm/px）。
 
 参考线 %2 像素代表 %3 mm —— 请核对这两项是否正确。</source>
@@ -937,38 +902,38 @@
 參考線 %2 畫素代表 %3 mm —— 請核對這兩項是否正確。</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="735" />
+        <location filename="../src/ui/pages/review_page.cpp" line="738" />
         <source>标定已放弃（数值超出合理范围）</source>
         <translation>標定已放棄（數值超出合理範圍）</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="744" />
+        <location filename="../src/ui/pages/review_page.cpp" line="747" />
         <source>标定失败</source>
         <translation>標定失敗</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="762" />
+        <location filename="../src/ui/pages/review_page.cpp" line="765" />
         <source>标定完成：参考线 %1 px = %2 mm → %3 mm/px（已回算 %4 个缺陷）</source>
         <translation>標定完成：參考線 %1 px = %2 mm → %3 mm/px（已回算 %4 個缺陷）</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="775" />
-        <location filename="../src/ui/pages/review_page.cpp" line="799" />
+        <location filename="../src/ui/pages/review_page.cpp" line="778" />
+        <location filename="../src/ui/pages/review_page.cpp" line="802" />
         <source>载入评定信息</source>
         <translation>載入評定資訊</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="775" />
+        <location filename="../src/ui/pages/review_page.cpp" line="778" />
         <source>评定 JSON (*.json)</source>
         <translation>評定 JSON (*.json)</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="790" />
+        <location filename="../src/ui/pages/review_page.cpp" line="793" />
         <source>导入失败</source>
         <translation>匯入失敗</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="800" />
+        <location filename="../src/ui/pages/review_page.cpp" line="803" />
         <source>文件已加载，但有以下需要注意的地方：
 
 %1</source>
@@ -977,62 +942,62 @@
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="806" />
+        <location filename="../src/ui/pages/review_page.cpp" line="809" />
         <source>文件里没有可导入的标注</source>
         <translation>檔案裡沒有可匯入的標註</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="822" />
-        <location filename="../src/ui/pages/review_page.cpp" line="845" />
+        <location filename="../src/ui/pages/review_page.cpp" line="825" />
+        <location filename="../src/ui/pages/review_page.cpp" line="848" />
         <source>未分类</source>
         <translation>未分類</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="828" />
+        <location filename="../src/ui/pages/review_page.cpp" line="831" />
         <source>评定文件导入</source>
         <translation>評定檔案匯入</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="847" />
+        <location filename="../src/ui/pages/review_page.cpp" line="850" />
         <source>labelme 导入</source>
         <translation>labelme 匯入</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="877" />
+        <location filename="../src/ui/pages/review_page.cpp" line="880" />
         <source>载入完成：新增 %1 / 共 %2 条标注</source>
         <translation>載入完成：新增 %1 / 共 %2 條標註</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="885" />
+        <location filename="../src/ui/pages/review_page.cpp" line="888" />
         <source>另存为</source>
         <translation>另存為</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="891" />
-        <location filename="../src/ui/pages/review_page.cpp" line="914" />
-        <location filename="../src/ui/pages/review_page.cpp" line="930" />
+        <location filename="../src/ui/pages/review_page.cpp" line="894" />
+        <location filename="../src/ui/pages/review_page.cpp" line="917" />
+        <location filename="../src/ui/pages/review_page.cpp" line="933" />
         <source>无法导出</source>
         <translation>無法匯出</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="892" />
+        <location filename="../src/ui/pages/review_page.cpp" line="895" />
         <source>原图尚未解码完成（当前只有压缩预览图）。
 请等状态栏提示「原图就绪」后再导出。</source>
         <translation>原圖尚未解碼完成（當前只有壓縮預覽圖）。
 請等狀態列提示「原圖就緒」後再匯出。</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="905" />
+        <location filename="../src/ui/pages/review_page.cpp" line="908" />
         <source>PNG 图片 (*.png);;JPEG 图片 (*.jpg);;BMP 图片 (*.bmp);;TIFF 图片 (*.tif *.tiff)</source>
         <translation>PNG 圖片 (*.png);;JPEG 圖片 (*.jpg);;BMP 圖片 (*.bmp);;TIFF 圖片 (*.tif *.tiff)</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="908" />
+        <location filename="../src/ui/pages/review_page.cpp" line="911" />
         <source>另存为图片（同时导出同名标注 JSON）</source>
         <translation>另存為圖片（同時匯出同名標註 JSON）</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="915" />
+        <location filename="../src/ui/pages/review_page.cpp" line="918" />
         <source>无法从文件名判断导出格式：%1
 
 请用扩展名指定，如 a.png / a.jpg / a.tif。</source>
@@ -1041,38 +1006,38 @@
 請用副檔名指定，如 a.png / a.jpg / a.tif。</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="953" />
+        <location filename="../src/ui/pages/review_page.cpp" line="956" />
         <source>导出失败</source>
         <translation>匯出失敗</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="957" />
+        <location filename="../src/ui/pages/review_page.cpp" line="960" />
         <source>已导出 %1 条缺陷：%2（%3 KB）＋ %4</source>
         <translation>已匯出 %1 條缺陷：%2（%3 KB）＋ %4</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="1039" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1042" />
         <source>长度</source>
         <translation>長度</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="1082" />
-        <location filename="../src/ui/pages/review_page.cpp" line="1093" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1085" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1096" />
         <source>变更历史</source>
         <translation>變更歷史</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="1083" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1086" />
         <source>该影像还没有任何变更记录。</source>
         <translation>該影像還沒有任何變更記錄。</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="1099" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1102" />
         <source>DICOM Tag 信息</source>
         <translation>DICOM Tag 資訊</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="1104" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1107" />
         <source>文件：%1
 尺寸：%2 × %3 px　位深：16 bit
 像素间距：%4</source>
@@ -1081,12 +1046,12 @@
 畫素間距：%4</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="1111" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1114" />
         <source>%1（%2）</source>
         <translation>%1（%2）</translation>
     </message>
     <message>
-        <location filename="../src/ui/pages/review_page.cpp" line="1114" />
+        <location filename="../src/ui/pages/review_page.cpp" line="1117" />
         <source>未标定</source>
         <translation>未標定</translation>
     </message>

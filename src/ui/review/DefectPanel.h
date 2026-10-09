@@ -207,7 +207,6 @@ private:
     ///
     /// ⚠️ 视图变换后数据库里存的仍是**原始图像坐标**。反算必须与
     ///    ImageCanvas 的映射严格互逆，否则保存回去的框会累积漂移。
-    dr::DefectOverlay toDataSpace(const dr::DefectOverlay& overlay) const;
 
     Database* db_ = nullptr;
     Repository* repo_ = nullptr;

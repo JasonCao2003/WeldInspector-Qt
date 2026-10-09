@@ -71,11 +71,22 @@ if(Qt6Test_FOUND)
     set_tests_properties(encoding PROPERTIES TIMEOUT 60
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-    # ---- 复核台页面级测试 ----
+    # ---- 人工复核页面级测试 ----
     # 抓住「控件建了但没进布局 / 不可见」这类回归 —— 上一版的两行工具栏
     # 就是这么丢的：对象存在，编译与单测全绿，界面上什么都没有。
     add_executable(tst_review_page tst_review_page.cpp)
     target_link_libraries(tst_review_page PRIVATE weldgui Qt6::Test)
+    # ---- 页面级冒烟：每一页都能打开、来回切、反复切 ----
+    # ⚠️ 存在的理由：`tst_review_page` 只覆盖复核台，其余四页从来没有被
+    #    任何测试打开过 —— 于是「点一下设置页就闪退」能一路活到用户手上，
+    #    而它其实是个秒级可复现的栈溢出（改表格样式 → cellChanged →
+    #    自己的槽 → 又改样式）。
+    add_executable(tst_pages tst_pages.cpp)
+    target_link_libraries(tst_pages PRIVATE weldgui Qt6::Test)
+    add_test(NAME pages COMMAND tst_pages)
+    set_tests_properties(pages PROPERTIES TIMEOUT 180
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_test(NAME review_page COMMAND tst_review_page)
     set_tests_properties(review_page PROPERTIES TIMEOUT 180
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -96,7 +107,7 @@ if(Qt6Test_FOUND)
     add_executable(tst_smoke tst_smoke.cpp)
     target_link_libraries(tst_smoke PRIVATE weldgui weldcore Qt6::Test)
     add_test(NAME smoke COMMAND tst_smoke)
-    # ⚠️ 链接 weldgui：冒烟里有一段「复核台叠加框与 DB 缺陷必须 1:1」的
+    # ⚠️ 链接 weldgui：冒烟里有一段「人工复核叠加框与 DB 缺陷必须 1:1」的
     #    校验（ImageCanvas + DefectOverlay），那是本次合并的核心不变量。
     # 冒烟要真跑一次推理（CPU 上可能几秒），给宽裕的超时。
     set_tests_properties(smoke PROPERTIES TIMEOUT 900

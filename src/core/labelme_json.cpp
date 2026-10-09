@@ -1,0 +1,153 @@
+#include "core/labelme_json.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QSaveFile>
+#include <cmath>
+
+namespace weld {
+namespace {
+
+/// 四舍五入到 n 位小数。
+double roundTo(double value, int digits) {
+    const double factor = std::pow(10.0, digits);
+    return std::round(value * factor) / factor;
+}
+
+/// 只在非空时写入 flags —— 与 Python 版的 `if x is not None` 口径一致，
+/// 避免导出出一堆 null 字段。
+void putIfPresent(QJsonObject& flags, const char* key, const QVariant& value) {
+    if (!value.isValid() || value.isNull()) return;
+    const QString name = QString::fromLatin1(key);
+    if (value.typeId() == qMetaTypeId<double>() || value.typeId() == qMetaTypeId<float>())
+        flags.insert(name, value.toDouble());
+    else if (value.typeId() == qMetaTypeId<int>() || value.typeId() == qMetaTypeId<qint64>())
+        flags.insert(name, value.toInt());
+    else if (value.typeId() == qMetaTypeId<bool>())
+        flags.insert(name, value.toBool());
+    else
+        flags.insert(name, value.toString());
+}
+
+}  // namespace
+
+QJsonObject buildLabelme(const QString& imagePath, int width, int height,
+                         const QVector<QVariantMap>& defects, bool includeDeleted) {
+    QJsonArray shapes;
+    for (const QVariantMap& defect : defects) {
+        const QString status = defect.value(QStringLiteral("status")).toString();
+        if (!includeDeleted && !status.isEmpty() && status != QStringLiteral("ACTIVE"))
+            continue;
+
+        QJsonObject flags;
+        putIfPresent(flags, "confidence",
+                     roundTo(defect.value(QStringLiteral("confidence")).toDouble(), 4));
+        putIfPresent(flags, "severity_level", defect.value(QStringLiteral("severity_level")));
+        putIfPresent(flags, "is_over_limit", defect.value(QStringLiteral("is_over_limit")));
+        putIfPresent(flags, "source", defect.value(QStringLiteral("source")));
+        putIfPresent(flags, "length_mm", defect.value(QStringLiteral("length_mm")));
+        putIfPresent(flags, "area_mm2", defect.value(QStringLiteral("area_mm2")));
+        putIfPresent(flags, "result_id", defect.value(QStringLiteral("result_id")));
+        putIfPresent(flags, "comment", defect.value(QStringLiteral("comment")));
+
+        QJsonArray points;
+        QJsonArray p1;
+        p1.append(roundTo(defect.value(QStringLiteral("x_min")).toDouble(), 2));
+        p1.append(roundTo(defect.value(QStringLiteral("y_min")).toDouble(), 2));
+        QJsonArray p2;
+        p2.append(roundTo(defect.value(QStringLiteral("x_max")).toDouble(), 2));
+        p2.append(roundTo(defect.value(QStringLiteral("y_max")).toDouble(), 2));
+        points.append(p1);
+        points.append(p2);
+
+        QJsonObject shape;
+        shape.insert(QStringLiteral("label"),
+                     defect.value(QStringLiteral("class_name")).toString());
+        shape.insert(QStringLiteral("points"), points);
+        shape.insert(QStringLiteral("group_id"), QJsonValue());
+        shape.insert(QStringLiteral("description"), QJsonValue());
+        shape.insert(QStringLiteral("shape_type"), QLatin1String(kShapeRectangle));
+        shape.insert(QStringLiteral("flags"), flags);
+        shapes.append(shape);
+    }
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("version"), QLatin1String(kLabelmeVersion));
+    payload.insert(QStringLiteral("flags"), QJsonObject());
+    payload.insert(QStringLiteral("shapes"), shapes);
+    payload.insert(QStringLiteral("imagePath"), imagePath);
+    payload.insert(QStringLiteral("imageData"), QJsonValue());  // base64 由 labelme 自己补
+    payload.insert(QStringLiteral("imageHeight"), height);
+    payload.insert(QStringLiteral("imageWidth"), width);
+    return payload;
+}
+
+QString writeLabelme(const QJsonObject& payload, const QString& path) {
+    const QString target = QFileInfo(path).absoluteFilePath();
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    // QSaveFile：写临时文件再原子改名，中途失败不会留下半个 JSON。
+    QSaveFile file(target);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return {};
+    file.write(QJsonDocument(payload).toJson(QJsonDocument::Indented));
+    return file.commit() ? target : QString();
+}
+
+QVector<LabelmeShape> readLabelme(const QString& path) {
+    QVector<LabelmeShape> results;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return results;
+
+    QJsonParseError error{};
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) return results;
+
+    const QJsonArray shapes = doc.object().value(QStringLiteral("shapes")).toArray();
+    for (int index = 0; index < shapes.size(); ++index) {
+        if (!shapes.at(index).isObject()) continue;
+        const QJsonObject shape = shapes.at(index).toObject();
+
+        const QJsonArray points = shape.value(QStringLiteral("points")).toArray();
+        if (points.size() < 2) continue;
+
+        // 取所有点的包围盒：既兼容标准 rectangle（两个角点），
+        // 也兼容退化 polygon（多顶点）。
+        bool hasPoint = false;
+        double xMin = 0, yMin = 0, xMax = 0, yMax = 0;
+        for (const QJsonValue& value : points) {
+            if (!value.isArray() || value.toArray().size() < 2) continue;
+            const QJsonArray pair = value.toArray();
+            const double x = pair.at(0).toDouble();
+            const double y = pair.at(1).toDouble();
+            if (!hasPoint) {
+                xMin = xMax = x;
+                yMin = yMax = y;
+                hasPoint = true;
+                continue;
+            }
+            xMin = std::min(xMin, x);
+            xMax = std::max(xMax, x);
+            yMin = std::min(yMin, y);
+            yMax = std::max(yMax, y);
+        }
+        if (!hasPoint) continue;
+
+        LabelmeShape entry;
+        entry.label = shape.value(QStringLiteral("label")).toString();
+        entry.xMin = xMin;
+        entry.yMin = yMin;
+        entry.xMax = xMax;
+        entry.yMax = yMax;
+        entry.flags = shape.value(QStringLiteral("flags")).toObject().toVariantMap();
+        entry.shapeType = shape.value(QStringLiteral("shape_type"))
+                              .toString(QString::fromLatin1(kShapeRectangle));
+        entry.index = index;
+        results.append(entry);
+    }
+    return results;
+}
+
+}  // namespace weld

@@ -118,7 +118,7 @@ void HistoryPage::buildUi() {
 
     // ---- 操作条 ----
     auto* actionRow = new QHBoxLayout();
-    buttonReview_ = new QPushButton(QStringLiteral("去复查"), this);
+    buttonReview_ = new QPushButton(QStringLiteral("人工复核"), this);
     buttonDelete_ = new QPushButton(QStringLiteral("软删除"), this);
     buttonRestore_ = new QPushButton(QStringLiteral("恢复"), this);
     auto* buttonCsv = new QPushButton(QStringLiteral("导出 CSV"), this);

@@ -80,7 +80,7 @@ private slots:
     void propertyPanelSettingsRoundTrip();
 
     // -- 叠加框与 16bit 抬升 ----------------------------------------------
-    // -- 叠加框（DR + 复核台）--------------------------------------------
+    // -- 叠加框（DR + 人工复核）--------------------------------------------
     void overlayRectNormalizesCorners();
     void overlayTransformIsInvertible();
     void overlayTransformFollowsPixelRotation();
@@ -155,15 +155,7 @@ void DrGuiTest::themeInstallsWithoutCrash() {
     QVERIFY(sheet.contains(QStringLiteral("#2563EB")));  ///< 强调色进了 QSS
     QVERIFY(sheet.contains(QStringLiteral("QToolButton:checked")));  ///< 工具选中态高亮
 
-    const QString lightSheet = Theme::lightStyleSheet();
-    QVERIFY(!lightSheet.contains(QStringLiteral("%(")));
 }
-
-
-
-
-
-
 
 void DrGuiTest::emptyCanvasStartsAtFullRange() {
     ImageCanvas canvas;
@@ -540,12 +532,7 @@ void DrGuiTest::propertyPanelStandardBidirection() {
 
 void DrGuiTest::propertyPanelSettingsRoundTrip() {
     PropertyPanel panel;
-    QSignalSpy themeSpy(&panel, &PropertyPanel::darkThemeChanged);
     QSignalSpy rulerSpy(&panel, &PropertyPanel::rulerSyncChanged);
-
-    panel.setDarkTheme(false);
-    QVERIFY(!panel.isDarkTheme());
-    QCOMPARE(themeSpy.count(), 1);
 
     // ⚠️ 下拉框里放的是**显示名**，不是语言代码。代码（zh-TW）是设置里
     //    存的东西，显示名会随译文变。两者都收，但读回来的是显示名。

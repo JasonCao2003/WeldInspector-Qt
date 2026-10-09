@@ -114,7 +114,7 @@ endif()
 #   src/dr/core/ 与 src/dr/io/ 不得 include <QtWidgets>；
 #   src/dr/ui/     不得直接调 GDCM / DCMTK（解码一律经 src/dr/io/RawDecoder）。
 #
-# 定位：**复核台**，不是独立的评片软件。
+# 定位：**人工复核**，不是独立的评片软件。
 #   影像只能来自 AI 检测入库的结果（Repository::listImages），不提供
 #   「直接打开文件夹评阅」的入口 —— 复核的对象必须是已检出的缺陷。
 #   因此 dr/ui/ 下**没有**目录扫描 / 文件树那一套。

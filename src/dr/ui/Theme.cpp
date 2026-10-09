@@ -71,40 +71,6 @@ QPalette Theme::darkPalette() {
     return palette;
 }
 
-QPalette Theme::lightPalette() {
-    QPalette palette;
-
-    const QColor window(Light::kWindow);
-    const QColor panel(Light::kPanel);
-    const QColor text(Light::kText);
-    const QColor accent(Light::kAccent);
-    const QColor accentText(Light::kAccentText);
-    const QColor selection(Light::kSelection);
-    const QColor disabled(Light::kDisabled);
-
-    for (const QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive,
-                                             QPalette::Disabled}) {
-        fillGroup(palette, group, QPalette::Window, window);
-        fillGroup(palette, group, QPalette::WindowText, text);
-        fillGroup(palette, group, QPalette::Base, panel);
-        fillGroup(palette, group, QPalette::AlternateBase, window);
-        fillGroup(palette, group, QPalette::Text, text);
-        fillGroup(palette, group, QPalette::Button, panel);
-        fillGroup(palette, group, QPalette::ButtonText, text);
-        fillGroup(palette, group, QPalette::ToolTipBase, QColor(Light::kTooltipBg));
-        fillGroup(palette, group, QPalette::ToolTipText, QColor(Light::kTooltipText));
-        fillGroup(palette, group, QPalette::Highlight, selection);
-        fillGroup(palette, group, QPalette::HighlightedText, text);
-        fillGroup(palette, group, QPalette::Link, accent);
-    }
-
-    fillGroup(palette, QPalette::Disabled, QPalette::Text, disabled);
-    fillGroup(palette, QPalette::Disabled, QPalette::ButtonText, disabled);
-    fillGroup(palette, QPalette::Disabled, QPalette::WindowText, disabled);
-
-    return palette;
-}
-
 QString Theme::darkStyleSheet() {
     const QString sheet = QStringLiteral(R"(
 QWidget {
@@ -301,109 +267,12 @@ QSplitter::handle:vertical { height: 1px; }
     });
 }
 
-QString Theme::lightStyleSheet() {
-    const QString sheet = QStringLiteral(R"(
-QWidget {
-    background-color: %(window)s;
-    color: %(text)s;
-}
-QToolBar {
-    background-color: %(panel)s;
-    border: none;
-    border-bottom: 1px solid %(border)s;
-    spacing: 2px;
-    padding: 2px 4px;
-}
-QToolBar::separator {
-    background-color: %(border)s;
-    width: 1px;
-    margin: 4px 4px;
-}
-QToolButton {
-    background-color: transparent;
-    border: 1px solid transparent;
-    border-radius: 3px;
-    padding: 2px;
-}
-QToolButton:hover { border-color: %(border)s; background-color: %(window)s; }
-QToolButton:checked { background-color: %(selection)s; }
-QGroupBox {
-    border: 1px solid %(border)s;
-    border-radius: 3px;
-    margin-top: 10px;
-    padding-top: 6px;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 8px;
-    padding: 0 4px;
-    color: %(accent)s;
-}
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit {
-    background-color: %(panel)s;
-    border: 1px solid %(border)s;
-    border-radius: 3px;
-    padding: 3px 6px;
-}
-QLineEdit:focus, QComboBox:focus { border-color: %(accent)s; }
-QPushButton#primaryButton {
-    background-color: %(accent)s;
-    border: 1px solid %(accent)s;
-    color: %(accentText)s;
-}
-QPushButton#primaryButton:hover { background-color: %(accentHover)s; }
-QTabBar::tab {
-    background-color: %(window)s;
-    border: 1px solid %(border)s;
-    border-bottom: none;
-    padding: 6px 14px;
-    margin-right: 1px;
-}
-QTabBar::tab:selected {
-    background-color: %(panel)s;
-    border-top: 2px solid %(accent)s;
-}
-QStatusBar {
-    background-color: %(panel)s;
-    border-top: 1px solid %(border)s;
-}
-QListView, QListWidget {
-    background-color: %(panel)s;
-    border: 1px solid %(border)s;
-    selection-background-color: %(selection)s;
-}
-QScrollBar:vertical { background: %(window)s; width: 10px; }
-QScrollBar::handle:vertical { background: %(border)s; border-radius: 5px; min-height: 24px; }
-QScrollBar:horizontal { background: %(window)s; height: 10px; }
-QScrollBar::handle:horizontal { background: %(border)s; border-radius: 5px; min-width: 24px; }
-QSplitter::handle { background-color: %(border)s; }
-)");
-
-    return fillStyleSheet(sheet, {
-        {QStringLiteral("window"), QString::fromLatin1(Light::kWindow)},
-        {QStringLiteral("panel"), QString::fromLatin1(Light::kPanel)},
-        {QStringLiteral("text"), QString::fromLatin1(Light::kText)},
-        {QStringLiteral("border"), QString::fromLatin1(Light::kBorder)},
-        {QStringLiteral("accent"), QString::fromLatin1(Light::kAccent)},
-        {QStringLiteral("accentHover"), QString::fromLatin1(Light::kAccentHover)},
-        {QStringLiteral("accentText"), QString::fromLatin1(Light::kAccentText)},
-        {QStringLiteral("selection"), QString::fromLatin1(Light::kSelection)},
-    });
-}
-
 void Theme::applyDark(QApplication& app) {
     app.setPalette(darkPalette());
     app.setStyleSheet(darkStyleSheet());
 }
 
-void Theme::applyLight(QApplication& app) {
-    app.setPalette(lightPalette());
-    app.setStyleSheet(lightStyleSheet());
-}
 
 void Theme::installDark(QApplication& app) { applyDark(app); }
-
-void Theme::installLight(QApplication& app) { applyLight(app); }
 
 }  // namespace weld::dr

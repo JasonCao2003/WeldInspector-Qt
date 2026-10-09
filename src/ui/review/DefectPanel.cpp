@@ -74,7 +74,7 @@ void DefectPanel::buildUi() {
     root->setContentsMargins(6, 6, 6, 6);
     root->setSpacing(6);
 
-    // ⚠️ 措辞不能指向「右侧」/「列表」—— 复核台已经没有选片列表了。
+    // ⚠️ 措辞不能指向「右侧」/「列表」—— 人工复核已经没有选片列表了。
     //    提示要告诉用户**下一步去哪**，而不是描述一个不存在的控件。
     //    （这类「提示语指向已删除的控件」的文案，改布局时最容易漏。）
     labelStatus_ = new QLabel(tr("请从「智能评片」或「历史任务」打开一张影像"), this);
@@ -158,7 +158,9 @@ void DefectPanel::buildUi() {
     buttonImport->setToolTip(tr("导入 labelme JSON 里的缺陷"));
     connect(buttonImport, &QPushButton::clicked, this, &DefectPanel::onImport);
     auto* buttonExport = new QPushButton(tr("导出"), groupOps);
-    buttonExport->setToolTip(tr("把当前影像的缺陷导出为 labelme JSON"));
+    // ⚠️ 与「另存为」同一条路径：**图片 + JSON**，不是只导标注。
+    buttonExport->setToolTip(
+        tr("导出当前影像（PNG / JPEG / BMP / TIFF）并附一份同名标注 JSON"));
     connect(buttonExport, &QPushButton::clicked, this, &DefectPanel::onExport);
     calibrateRow->addWidget(buttonCalibrate);
     calibrateRow->addWidget(buttonImport);

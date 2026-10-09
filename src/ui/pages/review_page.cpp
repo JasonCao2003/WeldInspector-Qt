@@ -49,7 +49,7 @@ namespace {
 
 constexpr const char* kLogger = "weldinspector.ui.review";
 
-/// 左栏（属性面板）宽度。
+/// 属性面板宽度。
 // ⚠️ 340 → 380：英文文案普遍比中文长 40%~70%（「保存修改」(4 字)
 //    对应 "Save Changes"）。宽度不变的话按钮文字会被截成
 //    「ve Chang」「» False Po」，一眼看去像界面坏了。
@@ -110,19 +110,23 @@ void ReviewPage::buildUi() {
     //    而复核员九成时间在改缺陷 —— 白点一次。
     propertyPanel_->setCurrentTab(0);
 
-    // ⚠️ **只有两栏**：属性面板（左）+ 画布（中）。
+    // ⚠️ **只有两栏**：画布（左）+ 属性面板（右）。
     //
-    //    这里原本还有第三个「复核影像」列表。删掉的理由：复核台**不是
+    //    这里原本还有第三个「复核影像」列表。删掉的理由：人工复核**不是
     //    选片入口** —— 影像由上游页面带过来（「智能评片」的检测结果、
-    //    「历史任务」的记录），而那两个入口本来就都能点进复核台。
+    //    「历史任务」的记录），而那两个入口本来就都能点进人工复核。
     //    页内再放一份列表等于同一个动作有三个入口，而多出来的那一栏
     //    会一直占着 300px，把画布挤窄（4096px 的片子少看一圈）。
+    // ⚠️ 顺序：**画布在左、属性面板在右**。
+    //    属性的那点信息量（几行读数 + 一列按钮）不需要占着离手最近的
+    //    位置；而画布越宽越好看片子。放在右边之后，读图区直接从
+    //    左边第一栏开始，视线起点与图片左上角对齐。
     auto* splitter = new QSplitter(Qt::Horizontal, this);
-    splitter->addWidget(propertyPanel_);
     splitter->addWidget(canvas_);
-    // 属性面板固定宽度，画布吃掉剩余空间。
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
+    splitter->addWidget(propertyPanel_);
+    // 画布吃掉剩余空间，属性面板固定宽度。
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 0);
     splitter->setChildrenCollapsible(false);
     root->addWidget(splitter, 1);
 
@@ -299,7 +303,7 @@ void ReviewPage::connectPanels() {
 
 void ReviewPage::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    // ⚠️ 这里**不**再刷新任何列表 —— 复核台已经没有列表了。
+    // ⚠️ 这里**不**再刷新任何列表 —— 人工复核已经没有列表了。
     //    影像由上游页面通过 loadImage() 带进来。
 }
 
@@ -324,7 +328,6 @@ void ReviewPage::clearContext() {
     if (canvas_ != nullptr) canvas_->clearImage();
     if (defectPanel_ != nullptr) defectPanel_->clear();
     if (propertyPanel_ != nullptr) {
-        propertyPanel_->setAnnotationLabels({});
         propertyPanel_->setDefectCount(0);
         propertyPanel_->setNonConformCount(0);
         // 影像没了，尺寸 / 位深 / 间距 / W/L 全是空 —— 留着上一张的读数
@@ -391,7 +394,7 @@ void ReviewPage::loadRecord(qint64 imageId) {
 dr::PixelSpacing ReviewPage::spacingFromRecord(const QVariantMap& record) const {
     const QVariant mm = record.value(QStringLiteral("pixel_size_mm"));
     if (!mm.isValid() || mm.isNull() || mm.toDouble() <= 0.0) return {};
-    // 来源标成 kProjectFile：间距是用户在复核台标定的，属于「项目数据」。
+    // 来源标成 kProjectFile：间距是用户在人工复核标定的，属于「项目数据」。
     return dr::PixelSpacing(mm.toDouble(), mm.toDouble(), QStringLiteral("mm"),
                             dr::PixelSpacing::Source::kProjectFile);
 }
@@ -672,7 +675,7 @@ void ReviewPage::onRulerToggled(bool checked) {
     //    说清楚「为什么没刻度」比默默不画要好得多。
     if (checked && !spacing_.isCalibrated()) {
         emit statusMessage(tr("直尺已打开，但像素间距未标定，画不出 mm 刻度。"
-                              "请在左栏「缺陷复核」页点击「间距标定」，"
+                              "请在右栏「缺陷复核」页点击「间距标定」，"
                               "或在属性面板里设置默认间距。"));
     } else {
         emit statusMessage(checked ? tr("直尺已打开") : tr("直尺已关闭"));

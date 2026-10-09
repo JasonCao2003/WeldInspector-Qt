@@ -34,22 +34,6 @@ public:
         static constexpr const char* kTooltipText = "#D4D4D4";
     };
 
-    /// 浅色主题（截图未体现，作为可选项）。
-    struct Light {
-        static constexpr const char* kWindow = "#F3F3F3";
-        static constexpr const char* kPanel = "#FFFFFF";
-        static constexpr const char* kCanvas = "#1A1A1A";  ///< 画布仍偏暗：胶片底灰看着才准
-        static constexpr const char* kBorder = "#C8C8C8";
-        static constexpr const char* kText = "#1E1E1E";
-        static constexpr const char* kAccent = "#2563EB";
-        static constexpr const char* kAccentHover = "#1D4ED8";
-        static constexpr const char* kAccentText = "#FFFFFF";
-        static constexpr const char* kSelection = "#CCE4FF";
-        static constexpr const char* kDisabled = "#A0A0A0";
-        static constexpr const char* kTooltipBg = "#FFFFFF";
-        static constexpr const char* kTooltipText = "#1E1E1E";
-    };
-
     /// 画布专用色（不属于 palette —— 画布由 ImageCanvas 自绘）。
     struct Canvas {
         static constexpr const char* kCrosshair = "#7F7F7F";  ///< 十字光标 1px
@@ -63,9 +47,6 @@ public:
     /// 构造深色调色板。
     static QPalette darkPalette();
 
-    /// 构造浅色调色板。
-    static QPalette lightPalette();
-
     /// 与调色板配套的 QSS。
     ///
     /// QSS 只覆盖「调色板管不到」的视觉：边框、圆角、选中态背景、
@@ -73,16 +54,10 @@ public:
     /// 不在这里另写字面量。
     static QString darkStyleSheet();
 
-    /// 浅色主题 QSS。
-    static QString lightStyleSheet();
-
     /// 全量应用主题（调色板 + QSS）。
     static void applyDark(QApplication& app);
-    static void applyLight(QApplication& app);
-
-    /// 一次性设置两套（推荐在 main() 里调一次）。
+    /// 一次性应用主题（推荐在 main() 里、建任何控件之前调一次）。
     static void installDark(QApplication& app);
-    static void installLight(QApplication& app);
 };
 
 }  // namespace weld::dr

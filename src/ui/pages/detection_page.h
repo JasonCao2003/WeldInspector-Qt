@@ -122,12 +122,6 @@ public:
     /// 设置默认置信度阈值（来自 app_setting）。导入对话框与检测都用它。
     void setDefaultThreshold(double value);
 
-    /// 导出当前影像的缺陷为 labelme JSON（菜单 / 「导出」按钮入口）。
-    ///
-    /// 与 Python 的 `_export_current` 对齐；复查页存在时由 MainWindow
-    /// 优先转给复查页（那份数据含全部人工修正）。
-    void exportCurrent();
-
 public slots:
     /// 打开导入对话框并在确认后导入。
     void openImportDialog();
@@ -188,7 +182,6 @@ private:
     QPushButton* btnDetect_ = nullptr;
     QPushButton* btnCancel_ = nullptr;
     QPushButton* btnReview_ = nullptr;
-    QPushButton* btnExport_ = nullptr;
     QLabel* lblProgress_ = nullptr;
     QLabel* lblInfo_ = nullptr;
     QLabel* lblDefectCount_ = nullptr;

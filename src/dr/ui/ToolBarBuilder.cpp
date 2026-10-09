@@ -61,7 +61,7 @@ void configure(QAction* action, const QString& tip, const QIcon& icon,
     if (!shortcut.isEmpty()) {
         action->setShortcut(shortcut);
         // ⚠️ 必须显式设成 WidgetWithChildrenShortcut：默认的
-        //    WindowShortcut 会在**整个主窗口**生效，于是用户在左栏面板的
+        //    WindowShortcut 会在**整个主窗口**生效，于是用户在属性面板的
         //    「备注」输入框里按 Ctrl+R 想重载，结果触发了工具栏的
         //    「恢复原图」—— 正在看的那张图的角度和窗宽窗位全被清掉。
         action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
@@ -196,7 +196,11 @@ QList<QToolBar*> ToolBarBuilder::build(QWidget* owner, QWidget* parent, Actions*
     tool.ruler = addAction(bar, QStringLiteral("ToolRuler"), tr("直尺"),
                            tr("显示 / 隐藏画布边缘的 mm 刻度尺（需像素间距已标定）"),
                            glyph(IconFactory::Glyph::kRuler),
-                           QKeySequence(QStringLiteral("R")));
+                           // ⚠️ 不能用 `R` —— 那与「顺时针旋转 90°」撞车，
+                           //    同键多动作时 Qt 不报错，只是其中一个**永远
+                           //    不触发**（用户会以为按钮坏了）。
+                           //    用 `Ctrl+M`（与「同步标尺」的历史键位一致）。
+                           QKeySequence(QStringLiteral("Ctrl+M")));
     tool.ruler->setCheckable(true);
     bar->addSeparator();
 

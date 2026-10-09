@@ -44,8 +44,6 @@ private:
     /// 递归设置可见性（搜索过滤）。
     void applyFilter(QTreeWidgetItem* parent);
 
-    void setSummary(const QString& summary);
-
 signals:
     /// 状态提示（由 ReviewPage 转发到状态栏）。
     void statusMessage(const QString& text);

@@ -22,8 +22,6 @@ constexpr double kSpacingFallback = 0.2;
 
 }  // namespace
 
-double UiSettings::defaultPixelSpacingFallback() { return kSpacingFallback; }
-
 bool UiSettings::darkTheme() {
     QSettings settings;
     return settings.value(QString::fromLatin1(kDarkTheme), true).toBool();

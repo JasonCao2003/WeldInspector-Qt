@@ -355,9 +355,9 @@ private slots:
         QCOMPARE(repo_->countImages(), 1);
     }
 
-    /// 复核台的数据链路：DB 缺陷 → 叠加框，且叠加框与像素坐标一致。
+    /// 人工复核的数据链路：DB 缺陷 → 叠加框，且叠加框与像素坐标一致。
     ///
-    /// 这是合并后最要紧的一条不变量：复核台「看着图改缺陷」，如果叠加框
+    /// 这是合并后最要紧的一条不变量：人工复核「看着图改缺陷」，如果叠加框
     /// 与像素错位，复核员会把框挪到别处去「修正」—— 数据就毁了。
     void step_review_overlay_matches_defects() {
         const QVariantMap record = repo_->listImages().value(0);
@@ -428,7 +428,7 @@ private slots:
 
     /// 预览图质量：体积上限提高后仍必须**逐像素同尺寸**地存。
     ///
-    /// 尺寸不一致会让复核台占位期的叠加框整体错位 —— 而用户会以为
+    /// 尺寸不一致会让人工复核占位期的叠加框整体错位 —— 而用户会以为
     /// AI 把缺陷标歪了。
     void step_preview_keeps_pixel_dimensions() {
         const qint64 imageId = repo_->listImages().value(0)

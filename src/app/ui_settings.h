@@ -35,8 +35,6 @@ public:
     static bool rulerSync();
     static void setRulerSync(bool enabled);
 
-    /// 出厂默认值，供「恢复默认」与测试使用。
-    static double defaultPixelSpacingFallback();
 };
 
 }  // namespace weld
