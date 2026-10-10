@@ -982,10 +982,7 @@ void DetectionPage::refreshDefects(qint64 imageId) {
         setCell(row, 2, level.has_value() ? QStringLiteral("%1级").arg(*level)
                                           : QStringLiteral("未定级"));
         setCell(row, 3, area.has_value() ? QString::number(*area, 'f', 0) : QStringLiteral("-"));
-        setCell(row, 4, defect.value(QStringLiteral("source")).toString() ==
-                                 QLatin1String(SOURCE_MANUAL)
-                             ? QStringLiteral("人工")
-                             : QStringLiteral("AI"));
+        setCell(row, 4, sourceLabel(defect.value(QStringLiteral("source")).toString()));
 
         overlays.append(overlayFor(defect));
     }
@@ -1026,9 +1023,10 @@ Overlay DetectionPage::overlayFor(const QVariantMap& defect) const {
     overlay.label = confidence.has_value()
                         ? QStringLiteral("%1 %2").arg(className).arg(*confidence, 0, 'f', 2)
                         : className;
-    // 人工补录/修正的框用虚线，和 AI 的实线框一眼能分开。
-    overlay.dashed = defect.value(QStringLiteral("source")).toString() ==
-                     QLatin1String(SOURCE_MANUAL);
+    // 人工补录 / 复核修正的框用虚线，和 AI 的实线框一眼能分开。
+    const QString source = defect.value(QStringLiteral("source")).toString();
+    overlay.dashed = source == QLatin1String(SOURCE_MANUAL) ||
+                     source == QLatin1String(SOURCE_REVIEW);
     return overlay;
 }
 

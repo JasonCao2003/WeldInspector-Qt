@@ -97,6 +97,10 @@ struct ReviewShape {
     /// 原始 flags。**原样保留**：AI 检测路径塞了 confidence / severity_level /
     /// source / comment 等，回读时不能丢 —— 丢一次，人工复核看到的
     /// 置信度就再也回不来了。
+    ///
+    /// ⚠️ 写盘时只有**布尔**字段进 labelme 的 `flags`（labelme 要求它是
+    ///    `str -> bool`）；其余元数据进 shape 的 `weld` 扩展对象，读回来
+    ///    再并进这里。对外仍是「一整包元数据」，调用方无需区分。
     QVariantMap flags;
 
     bool hasQuantity() const {

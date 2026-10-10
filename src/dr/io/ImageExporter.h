@@ -44,6 +44,12 @@ struct ExportOptions {
     /// ⚠️ 默认**开**：DR 评片的结论要能追溯到「当时看到的是哪张图、
     ///    框画在哪」。但也允许关掉 —— 有时要交一张干净的底图去排版。
     bool burnOverlays = true;
+    /// 烧录框时是否**同时画类别文字**。
+    ///
+    /// 文字挂在框上沿，密集缺陷时会互相遮挡（屏幕上已因此去掉）；
+    /// 导出留痕图默认仍带文字（评审方靠它认类别），但允许只留彩色框。
+    /// ⚠️ 仅在 `burnOverlays == true` 时有效。
+    bool burnText = true;
     /// JPEG 质量（其余格式忽略）。下限 70：低于此值焊缝附近的小气孔
     /// 出现明显块效应，而「孔径 1.2mm」正是在这种图上量的。
     int jpegQuality = 92;
@@ -69,6 +75,15 @@ bool exportFormatFromExtension(const QString& extension, ExportFormat* outFormat
 /// 格式 → 规范扩展名（不含点）。
 QString exportFormatSuffix(ExportFormat format);
 
+/// 由「用户选定的基名 + 导出格式」推出**实际写出的图片文件名**（含扩展名，
+/// 不含目录）。
+///
+/// ⚠️ 与 `exportImageAndJson` 落盘时的命名是**同一套规则**（剥掉用户写的
+///    后缀、按 format 重新补）。调用方把它写进 JSON 的 `imagePath`，才能
+///    保证「JSON 指向的底图」与「实际写出的图」对得上 —— 否则把 JSON
+///    交给 labelme，它找不到那张图，标注就「悬空」了。
+QString exportImageFileName(const QString& basePath, ExportFormat format);
+
 /// 格式 → Qt 的文件格式枚举字符串（供 QImageWriter 用）。
 QString exportFormatWriterKey(ExportFormat format);
 
@@ -77,9 +92,10 @@ QString exportFormatWriterKey(ExportFormat format);
 /// @param lut      当前窗宽窗位。**必须**传，否则导出结果与屏幕不一致。
 /// @param overlays 缺陷框；为空或 burnOverlays == false 时不画。
 /// @param selectedIndex 需要高亮的框下标；-1 表示不高亮。
+/// @param burnText 是否在框上沿画类别文字（仅 burnOverlays 为真时有效）。
 QImage renderDisplayImage(const ImageData& image, const WindowLevelLut& lut,
                           const QVector<DefectOverlay>& overlays, bool burnOverlays,
-                          int selectedIndex = -1);
+                          int selectedIndex = -1, bool burnText = true);
 
 /// 渲染 16bit 灰度图（TIFF / PNG 归档用）。
 ///

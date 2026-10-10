@@ -35,8 +35,13 @@ struct LabelmeShape {
 
 /// 把缺陷列表打包成 labelme JSON 结构。
 ///
-/// 每条缺陷的类别、置信度、严重度、超标、来源都塞进 flags，这样导出后
-/// 信息不丢（labelme 本体只关心 label + points）。
+/// 每条缺陷的类别、置信度、严重度、超标、来源都会保留，**但不再一股脑塞进
+/// `flags`**：
+///   * `flags` 只有真正的布尔开关（如 `is_over_limit`）—— labelme 要求
+///     它是 `str -> bool`，混入 confidence / source 会被判定为损坏文件，
+///     直接拒绝加载（`flags must be dict of str to bool`）。
+///   * 其余元数据放进每个 shape 的扩展对象 `weld`，labelme 忽略未知键，
+///     我们自己的 `readLabelme` 再把它并回 `flags`。
 QJsonObject buildLabelme(const QString& imagePath, int width, int height,
                          const QVector<QVariantMap>& defects, bool includeDeleted = false);
 

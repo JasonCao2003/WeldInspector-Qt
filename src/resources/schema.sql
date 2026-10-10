@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS defect_result (
     length_mm      REAL,
     severity_level INTEGER,                       -- 1-4，未定级为 NULL
     is_over_limit  INTEGER,                       -- 三态：1 合格 / 0 超标 / NULL 未定级
-    source         TEXT    NOT NULL DEFAULT 'AI',     -- AI / MANUAL
+    source         TEXT    NOT NULL DEFAULT 'AI',     -- AI / MANUAL / REVIEW
     status         TEXT    NOT NULL DEFAULT 'ACTIVE', -- ACTIVE / DELETED
     action_type    TEXT,                          -- MODIFY / DELETE / RESTORE
     comment        TEXT,

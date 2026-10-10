@@ -16,6 +16,8 @@
 #include <QKeySequence>
 #include <QString>
 
+#include "dr/ui/IconFactory.h"
+
 class QAction;
 class QActionGroup;
 class QToolBar;
@@ -44,12 +46,12 @@ public:
 
     /// 画布操作类（3 项）。
     ///
-    /// ⚠️ 直尺是**开关**，不是模式。它回答的是「要不要在画布边缘显示 mm
-    ///    刻度」，与「鼠标按下后干什么」无关。见 Actions::toolGroup。
+    /// ⚠️ 直尺是**开关**，不是模式。它回答的是「要不要在图上量距离」，
+    ///    与「鼠标按下后干什么」无关。见 Actions::toolGroup。
     struct ToolActions {
         QAction* pan = nullptr;        ///< 1. 拖动画布
         QAction* reviewBox = nullptr;  ///< 2. 框选区域（拖框补录漏检）
-        QAction* ruler = nullptr;      ///< 3. 直尺（开关）
+        QAction* ruler = nullptr;      ///< 3. 直尺 / 测距（开关）
 
         int count() const { return 3; }
     };
@@ -80,14 +82,21 @@ public:
     ///             「绝不返回空图标」约定仍是对的。
     static QIcon fallbackIcon(QIcon preferred, const QString& name);
 
+    /// 用**当前调色板**重新渲染工具栏图标（切主题后调用）。
+    ///
+    /// ⚠️ 图标颜色在 build() 时就烘进了 QPixmap —— 不重渲染的话，切到浅色
+    ///    主题后一排深色线条图标会与浅底糊在一起。每个动作在 build() 里存了
+    ///    自己的 Glyph（objectName 之外的一个 property），这里按它重画。
+    static void refreshIcons(QToolBar* bar, const QWidget* paletteSource);
+
 private:
     /// @param id 稳定标识，写进 QAction::objectName()。
     ///
-    /// ⚠️ 必须是**不变的 ASCII**，不能用 text —— text 会随翻译变化，
-    ///    而用户的快捷键设置是按 id 存进 QSettings 的。用 text 当键的话，
-    ///    切一次语言，用户改过的所有快捷键都会失效。
+    /// ⚠️ 必须是**不变的 ASCII**，不能用 text —— 而用户的快捷键设置是按 id
+    ///    存进 QSettings 的。用 text 当键的话，以后一改文案，用户改过的所有
+    ///    快捷键都会失效。
     static QAction* addAction(QToolBar* bar, const QString& id, const QString& text,
-                              const QString& tip, const QIcon& icon,
+                              const QString& tip, IconFactory::Glyph glyph,
                               const QKeySequence& shortcut);
 };
 

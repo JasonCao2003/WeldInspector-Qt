@@ -38,7 +38,6 @@ add_library(weldcore STATIC
     src/app/paths.cpp
     src/app/logging.cpp
     src/app/config.cpp
-    src/app/language.cpp
     src/app/ui_settings.cpp
     src/app/cli.cpp
     src/core/decode.cpp
@@ -123,6 +122,7 @@ add_library(weldgui STATIC
     src/ui/fonts.cpp
     src/ui/image_view.cpp
     src/ui/infer_palette.cpp
+    src/ui/export_options_dialog.cpp
     src/ui/table_utils.cpp
     src/ui/workers.cpp
     src/ui/main_window.cpp
@@ -147,6 +147,7 @@ add_library(weldgui STATIC
     src/dr/ui/TagViewerDialog.cpp
     src/dr/ui/ToolBarBuilder.cpp
     src/ui/review/DefectFields.cpp
+    src/ui/review/DefectEditDialog.cpp
     src/ui/review/DefectPanel.cpp
     src/ui/review/ReviewImageLoader.cpp
     src/ui/shortcut_manager.cpp
@@ -197,122 +198,6 @@ if(WIN32)
     else()
         message(WARNING "缺少 ${WELD_RC_TEMPLATE} 或 ${WELD_ICON_FILE} —— Windows 产物将没有图标与版本信息")
     endif()
-endif()
-
-# ---------------------------------------------------------------------------
-# 界面翻译（Prompt §八 M7）
-#
-# ⚠️ 不依赖 Qt6LinguistTools 的 CMake 包：系统的 qt6-base 不带它
-#    （Arch 把语言工具放在单独的包 / 别的前缀下），`qt_add_translations()`
-#    会直接 configure 失败。这里用 find_program 直接找 lupdate / lrelease，
-#    找不到就**优雅降级** —— 程序照常构建运行，只是没有翻译。
-#
-# ⚠️ .ts 是**源文件**（含译文，要进版本库）；.qm 是**构建产物**，
-#    生成到 build/translations/ 下，运行期由 AppLanguage::install() 从
-#    <可执行文件目录>/translations 加载。
-# ---------------------------------------------------------------------------
-set(WELD_TS_FILES
-    ${CMAKE_CURRENT_SOURCE_DIR}/translations/weldinspector_zh_TW.ts
-    ${CMAKE_CURRENT_SOURCE_DIR}/translations/weldinspector_en.ts)
-
-# 语言工具的搜索位置。
-#
-# ⚠️ 系统的 qt6-base **不带** lupdate / lrelease（Arch 把语言工具放在
-#    单独的 qt6-tools 包里），也不带 Qt6LinguistTools 这个 CMake 包。
-#    所以只能自己按路径找。装了 qt6-tools 的机器走前几个 hint 即可命中。
-#
-# 找不到时可以用 `-DWELD_LRELEASE_EXECUTABLE=/path/to/lrelease` 显式指定。
-set(WELD_LINGUIST_HINTS
-    ${Qt6CoreTools_DIR}/../../../bin      # Qt 把工具装在 libexec/ 或 bin/ 下
-    ${Qt6_DIR}/../../../bin
-    /usr/lib/qt6/bin                      # Arch / Debian 的 Qt 工具目录
-    /usr/lib/qt6
-    /usr/local/lib/qt6/bin
-    /opt/qt6/bin
-    $ENV{QT6_TOOLS_DIR}
-    $ENV{QT6_TOOLS_DIR}/bin
-    $ENV{QT_HOST_BIN}
-    $ENV{CONDA_PREFIX}/lib/qt6/bin)
-
-# 有些环境（conda 的 qt6-main 包、uv/pip 装的 PySide6）把 Qt 工具放在
-# 完全非标准的位置。这里用 $ENV{HOME} 做通配，**不写死用户名** ——
-# 写死的话换个人 clone 下来就静默退化成「没有翻译」。
-file(GLOB __weld_tool_candidates
-     "$ENV{HOME}/miniconda3/pkgs/qt6-main-*/lib/qt6/bin"
-     "$ENV{HOME}/anaconda3/pkgs/qt6-main-*/lib/qt6/bin"
-     "$ENV{HOME}/miniconda3/envs/*/lib/qt6/bin"
-     "$ENV{HOME}/.local/share/uv/tools/*/lib/python*/site-packages/PySide6")
-list(APPEND WELD_LINGUIST_HINTS ${__weld_tool_candidates})
-unset(__weld_tool_candidates)
-
-find_program(WELD_LUPDATE_EXECUTABLE
-             NAMES lupdate lupdate6 lupdate-qt6
-             HINTS ${WELD_LINGUIST_HINTS})
-find_program(WELD_LRELEASE_EXECUTABLE
-             NAMES lrelease lrelease6 lrelease-qt6
-             HINTS ${WELD_LINGUIST_HINTS})
-
-# ⚠️ 校验版本。语言文件格式随 Qt 大版本变化，用 5.x 的 lrelease 编
-#    6.x 的 .ts 会静默产出一份读不出来的 .qm —— 运行期表现为「切了语言
-#    没反应」，排查起来毫无头绪。
-if(WELD_LRELEASE_EXECUTABLE)
-    execute_process(COMMAND ${WELD_LRELEASE_EXECUTABLE} -version
-                    OUTPUT_VARIABLE __weld_lrelease_output
-                    ERROR_VARIABLE __weld_lrelease_output
-                    RESULT_VARIABLE __weld_lrelease_result)
-    string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" __weld_lrelease_version
-           "${__weld_lrelease_output}")
-    if(__weld_lrelease_version AND NOT __weld_lrelease_version VERSION_EQUAL Qt6_VERSION)
-        message(WARNING
-            "lrelease 版本 ${__weld_lrelease_version} 与 Qt ${Qt6_VERSION} 不一致，"
-            "生成的 .qm 可能无法加载。请用 -DWELD_LRELEASE_EXECUTABLE= 指定匹配的版本。")
-    endif()
-endif()
-
-if(WELD_LRELEASE_EXECUTABLE)
-    set(WELD_QM_DIR ${CMAKE_BINARY_DIR}/translations)
-    file(MAKE_DIRECTORY ${WELD_QM_DIR})
-
-    set(WELD_QM_FILES "")
-    foreach(ts_file ${WELD_TS_FILES})
-        if(NOT EXISTS ${ts_file})
-            continue()
-        endif()
-        get_filename_component(ts_name ${ts_file} NAME_WE)
-        set(qm_file ${WELD_QM_DIR}/${ts_name}.qm)
-        add_custom_command(
-            OUTPUT ${qm_file}
-            COMMAND ${WELD_LRELEASE_EXECUTABLE} -removeidentical ${ts_file} -qm ${qm_file}
-            DEPENDS ${ts_file}
-            COMMENT "编译翻译 ${ts_name}.ts → .qm"
-            VERBATIM)
-        list(APPEND WELD_QM_FILES ${qm_file})
-    endforeach()
-
-    if(WELD_QM_FILES)
-        add_custom_target(weld_translations ALL DEPENDS ${WELD_QM_FILES})
-        add_dependencies(weldgui weld_translations)
-        install(FILES ${WELD_QM_FILES} DESTINATION ${CMAKE_INSTALL_BINDIR}/translations)
-    endif()
-
-    # 手动目标：从源码重新提取 .ts。**不进 ALL** —— 它会重写源文件，
-    # 而每次构建都改一次版本库里的文件是最烦人的那种「脏工作区」。
-    if(WELD_LUPDATE_EXECUTABLE)
-        file(GLOB_RECURSE WELD_TRANSLATABLE_SOURCES
-             ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
-             ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h)
-        add_custom_target(translations
-            COMMAND ${WELD_LUPDATE_EXECUTABLE}
-                    -no-obsolete ${WELD_TRANSLATABLE_SOURCES}
-                    -ts ${WELD_TS_FILES}
-            COMMENT "从源码提取翻译（会重写 translations/*.ts）"
-            VERBATIM)
-    else()
-        message(STATUS "未找到 lupdate，无法重新提取翻译（已有 .ts 仍会编译）")
-    endif()
-else()
-    message(STATUS "未找到 lrelease，跳过界面翻译（程序照常构建，界面保持中文）")
-    message(STATUS "  如需启用：装 qt6-tools，或指定 -DWELD_LRELEASE_EXECUTABLE=/path/to/lrelease")
 endif()
 
 # ---------------------------------------------------------------------------

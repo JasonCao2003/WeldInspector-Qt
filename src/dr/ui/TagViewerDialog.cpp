@@ -27,7 +27,7 @@ TagViewerDialog::TagViewerDialog(QWidget* parent) : QDialog(parent) {
 }
 
 void TagViewerDialog::buildUi() {
-    setWindowTitle(tr("DICOM Tag 信息"));
+    setWindowTitle(QStringLiteral("DICOM Tag 信息"));
     // 复核时经常要对照着 Tag 查设备参数，窗口不能太小。
     resize(820, 560);
 
@@ -47,25 +47,25 @@ void TagViewerDialog::buildUi() {
     searchRow->addWidget(icon);
 
     editSearch_ = new QLineEdit(this);
-    editSearch_->setPlaceholderText(tr("搜索字段名或值…"));
+    editSearch_->setPlaceholderText(QStringLiteral("搜索字段名或值…"));
     editSearch_->setClearButtonEnabled(true);
     connect(editSearch_, &QLineEdit::textChanged, this, &TagViewerDialog::onSearchChanged);
     searchRow->addWidget(editSearch_, 1);
 
-    auto* copyValue = new QPushButton(tr("复制选中值"), this);
-    copyValue->setToolTip(tr("把选中行的值复制到剪贴板"));
+    auto* copyValue = new QPushButton(QStringLiteral("复制选中值"), this);
+    copyValue->setToolTip(QStringLiteral("把选中行的值复制到剪贴板"));
     connect(copyValue, &QPushButton::clicked, this, &TagViewerDialog::onCopyValue);
     searchRow->addWidget(copyValue);
 
-    auto* copyAll = new QPushButton(tr("复制全部"), this);
-    copyAll->setToolTip(tr("把整张 Tag 表按「名=值」逐行复制，便于贴进报告"));
+    auto* copyAll = new QPushButton(QStringLiteral("复制全部"), this);
+    copyAll->setToolTip(QStringLiteral("把整张 Tag 表按「名=值」逐行复制，便于贴进报告"));
     connect(copyAll, &QPushButton::clicked, this, &TagViewerDialog::onCopyAll);
     searchRow->addWidget(copyAll);
     root->addLayout(searchRow);
 
     tree_ = new QTreeWidget(this);
     tree_->setColumnCount(kColCount);
-    tree_->setHeaderLabels({tr("(Group,Element)"), tr("VR"), tr("名称"), tr("值")});
+    tree_->setHeaderLabels({QStringLiteral("(Group,Element)"), QStringLiteral("VR"), QStringLiteral("名称"), QStringLiteral("值")});
     tree_->setRootIsDecorated(true);
     tree_->setAlternatingRowColors(true);
     tree_->setUniformRowHeights(true);
@@ -97,9 +97,9 @@ void TagViewerDialog::rebuildTree(const QVariantMap& tags) {
         // ⚠️ 空表必须**明说**，不能只留一棵空树 —— 用户会以为是 DICOM
         //    没读出来，而不是「这个格式本来就没有 Tag」。
         auto* item = new QTreeWidgetItem(tree_);
-        item->setText(kColName, tr("(无 Tag 数据)"));
+        item->setText(kColName, QStringLiteral("(无 Tag 数据)"));
         item->setText(kColValue,
-                      tr("该文件不是 DICOM，或解码时未采集到白名单字段"));
+                      QStringLiteral("该文件不是 DICOM，或解码时未采集到白名单字段"));
         placeholder_ = item;
         return;
     }
@@ -175,11 +175,11 @@ void TagViewerDialog::applyFilter(QTreeWidgetItem* parent) {
 void TagViewerDialog::onCopyValue() {
     QTreeWidgetItem* item = tree_->currentItem();
     if (item == nullptr || item->data(kColTag, kRoleGroup).toBool()) {
-        QMessageBox::information(this, tr("复制"), tr("请先选中一个字段行。"));
+        QMessageBox::information(this, QStringLiteral("复制"), QStringLiteral("请先选中一个字段行。"));
         return;
     }
     QApplication::clipboard()->setText(item->text(kColValue));
-    emit statusMessage(tr("已复制：%1").arg(item->text(kColName)));
+    emit statusMessage(QStringLiteral("已复制：%1").arg(item->text(kColName)));
 }
 
 void TagViewerDialog::onCopyAll() {
@@ -192,12 +192,12 @@ void TagViewerDialog::onCopyAll() {
         }
     }
     if (lines.isEmpty()) {
-        QMessageBox::information(this, tr("复制全部"), tr("没有可复制的字段。"));
+        QMessageBox::information(this, QStringLiteral("复制全部"), QStringLiteral("没有可复制的字段。"));
         return;
     }
     QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
-    QMessageBox::information(this, tr("复制全部"),
-                             tr("已复制 %1 个字段到剪贴板。").arg(lines.size()));
+    QMessageBox::information(this, QStringLiteral("复制全部"),
+                             QStringLiteral("已复制 %1 个字段到剪贴板。").arg(lines.size()));
 }
 
 }  // namespace weld::dr

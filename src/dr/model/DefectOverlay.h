@@ -34,6 +34,10 @@ struct DefectOverlay {
     bool deleted = false;      ///< 已删除：虚线 + 半透明（用于「显示已删除」对照）
     bool overLimit = false;    ///< 超标：换强调色
 
+    /// 不参与显示的过滤标记（类别过滤 / 全局隐藏）。**不是**数据层状态，
+    /// 只影响画布：不绘制、不命中、不给把手。
+    bool hidden = false;
+
     /// 归一化后的矩形（宽高非负）。空白对象返回空 QRectF。
     QRectF rect() const { return Geometry::normalized(cornerA, cornerB); }
 

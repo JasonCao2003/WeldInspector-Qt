@@ -232,6 +232,21 @@ void ReviewDocumentTest::outputIsStillReadableAsLabelme() {
         QVERIFY2(payload.contains(key),
                  qPrintable(QStringLiteral("缺少 labelme 原生字段 %1").arg(key)));
     }
+
+    // ⚠️ labelme 要求每个 shape 的 flags 是 str->bool。我们把 AI 元数据
+    //    （confidence / source / …）放进扩展对象 weld，flags 只留布尔开关。
+    const QJsonArray shapeArray = payload.value(QStringLiteral("shapes")).toArray();
+    QVERIFY(!shapeArray.isEmpty());
+    const QJsonObject shapeObject = shapeArray.at(0).toObject();
+    const QJsonObject shapeFlags = shapeObject.value(QStringLiteral("flags")).toObject();
+    for (auto it = shapeFlags.constBegin(); it != shapeFlags.constEnd(); ++it) {
+        QVERIFY2(it.value().isBool(),
+                 qPrintable(QStringLiteral("flags 里混入了非布尔值：%1").arg(it.key())));
+    }
+    QCOMPARE(shapeFlags.value(QStringLiteral("is_over_limit")).toBool(), true);
+    QVERIFY2(shapeObject.contains(QStringLiteral("weld")), "非布尔元数据应放在 weld 里");
+    QCOMPARE(shapeObject.value(QStringLiteral("weld")).toObject().value(QStringLiteral("source")).toString(),
+             QStringLiteral("AI"));
 }
 
 // -- 容错 -----------------------------------------------------------------

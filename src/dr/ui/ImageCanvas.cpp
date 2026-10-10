@@ -9,6 +9,8 @@
 #include <QPainter>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QUndoCommand>
+#include <QUndoStack>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -25,17 +27,27 @@ constexpr double kMinZoom = 0.10;
 constexpr double kMaxZoom = 8.0;
 
 /// 工具栏「放大 / 缩小」的步进。
-constexpr double kZoomStep = 1.25;
-
 /// 场景 Z 值。渲染顺序 = Z 值，见头文件说明。
 constexpr int kZImage = 0;
-constexpr int kZRuler = 10;
 constexpr int kZAnnotation = 20;
 constexpr int kZCrosshair = 30;
 
-/// 鼠标滚轮一格对应的缩放因子。Qt 的 angleDelta 以 1/8 度为单位，
-/// 除以 120 是「一格滚轮 = 15°」的标准换算。
-constexpr double kWheelStep = 1.0015;
+/// 视图状态撤销命令（旋转 / 镜像 / 反相 / 窗宽窗位 / 缩放 / 测距）。
+class ViewStateCommand : public QUndoCommand {
+public:
+    ViewStateCommand(ImageCanvas* canvas, ImageCanvas::ViewState before,
+                     ImageCanvas::ViewState after, const QString& text)
+        : canvas_(canvas), before_(std::move(before)), after_(std::move(after)) {
+        setText(text);
+    }
+    void undo() override { canvas_->restoreViewState(before_); }
+    void redo() override { canvas_->restoreViewState(after_); }
+
+private:
+    ImageCanvas* canvas_;
+    ImageCanvas::ViewState before_;
+    ImageCanvas::ViewState after_;
+};
 
 }  // namespace
 
@@ -111,6 +123,9 @@ void ImageCanvas::setImage(const ImageData& image) {
     //    调用方记得清。
     overlays_.clear();
     selectedOverlay_ = -1;
+    // 测距线属于上一张图，一起清掉。
+    measurements_.clear();
+    measuring_ = false;
 
     image_ = sourceImage_;
     refreshPixmap();
@@ -145,6 +160,9 @@ void ImageCanvas::clearImage() {
     setSelectedOverlay(-1);
     selectedOverlay_ = -1;
     rebuildOverlayItems();
+    // 测距线不属于任何影像，换图即清空。
+    measurements_.clear();
+    measuring_ = false;
     resetTransform();
     zoom_ = 1.0;
     quarterTurns_ = 0;
@@ -166,6 +184,9 @@ void ImageCanvas::rotateQuarter(int quarters) {
     //    重排过了 —— 数据层不知道这件事，下次 setDefectOverlays() 会把
     //    旧坐标再映射一次，框就飞到对角去了。
     emit overlaysTransformed(quarterTurns_, isMirroredHorizontally(), isMirroredVertically());
+    // 测距线存的是当前视图坐标，旋转后会对不上像素 —— 直接清掉重建。
+    measurements_.clear();
+    measuring_ = false;
     // 旋转后宽高可能互换，之前的缩放倍率会变得不合适（转 90° 后
     // 「显示全图」的倍率完全不同）。重新适配。
     fitToView();
@@ -176,6 +197,8 @@ void ImageCanvas::mirrorHorizontal() {
     ++mirrorCountHorizontal_;
     rebuildTransformedImage();
     emit overlaysTransformed(quarterTurns_, isMirroredHorizontally(), isMirroredVertically());
+    measurements_.clear();
+    measuring_ = false;
     fitToView();
 }
 
@@ -184,6 +207,8 @@ void ImageCanvas::mirrorVertical() {
     ++mirrorCountVertical_;
     rebuildTransformedImage();
     emit overlaysTransformed(quarterTurns_, isMirroredHorizontally(), isMirroredVertically());
+    measurements_.clear();
+    measuring_ = false;
     fitToView();
 }
 
@@ -320,6 +345,9 @@ void ImageCanvas::setZoom(double zoom, const QPointF& anchorViewPos) {
     const double clamped = std::min(kMaxZoom, std::max(kMinZoom, zoom));
     if (std::abs(clamped - zoom_) < 1e-9 && transform().m11() != 0.0) return;
 
+    // 显式缩放 —— 退出「自动适配」状态，窗口尺寸变化不再抢这个缩放。
+    autoFit_ = false;
+
     if (image_.isNull()) {
         zoom_ = std::max(kMinZoom, std::min(kMaxZoom, zoom));
         resetTransform();
@@ -369,6 +397,10 @@ void ImageCanvas::zoomBy(double factor, const QPointF& anchorViewPos) {
     setZoom(zoom() * factor, anchorViewPos);
 }
 
+void ImageCanvas::setWheelZoomStepPercent(int percent) {
+    wheelZoomStepPercent_ = std::min(200, std::max(1, percent));
+}
+
 void ImageCanvas::fitToView() {
     if (image_.isNull()) return;
 
@@ -387,6 +419,7 @@ void ImageCanvas::fitToView() {
     resetTransform();
     scale(factor, factor);
     zoom_ = factor;
+    autoFit_ = true;  ///< 进入「自动适配」状态：窗口尺寸变化会重排
     centerOnImage();
     viewport()->update();
     emit viewStateChanged(zoom_, lut_.windowWidth(), lut_.windowLevel());
@@ -402,6 +435,7 @@ void ImageCanvas::fitToWidth() {
     resetTransform();
     scale(factor, factor);
     zoom_ = factor;
+    autoFit_ = true;  ///< 宽度适配同样属于「自动适配」
     centerOnImage();
     viewport()->update();
     emit viewStateChanged(zoom_, lut_.windowWidth(), lut_.windowLevel());
@@ -445,17 +479,155 @@ void ImageCanvas::showWholeImage() {
     emit viewStateChanged(zoom_, lut_.windowWidth(), lut_.windowLevel());
 }
 
-// -- 间距与标尺 --------------------------------------------------------------
+// -- 间距与显示 --------------------------------------------------------------
 
 void ImageCanvas::setSpacing(const PixelSpacing& spacing) {
     spacing_ = spacing;
     viewport()->update();
 }
 
-void ImageCanvas::setRulersVisible(bool visible) {
-    if (rulersVisible_ == visible) return;
-    rulersVisible_ = visible;
+// -- 图上测距（直尺）---------------------------------------------------------
+
+void ImageCanvas::setMeasureEnabled(bool enabled) {
+    if (measureEnabled_ == enabled) return;
+    measureEnabled_ = enabled;
+    // 关闭时取消进行中的那条；已完成的保留（用户可能想对照着看）。
+    measuring_ = false;
+    setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
     viewport()->update();
+}
+
+void ImageCanvas::clearMeasurements() {
+    if (measurements_.isEmpty() && !measuring_) return;
+    const ViewState before = captureViewState();
+    measurements_.clear();
+    measuring_ = false;
+    viewport()->update();
+    if (undoStack_ != nullptr) {
+        undoStack_->push(new ViewStateCommand(this, before, captureViewState(), QStringLiteral("清空测距")));
+    }
+}
+
+void ImageCanvas::finishMeasurement() {
+    measuring_ = false;
+    const QPointF delta = measureCurrentImage_ - measureStartImage_;
+    const double pixels = std::hypot(delta.x(), delta.y());
+    // 太短丢弃：手一抖点一下不该落下一条零长度的线。
+    if (pixels < 3.0) {
+        viewport()->update();
+        return;
+    }
+    const ViewState before = captureViewState();
+    Measurement measurement;
+    measurement.a = measureStartImage_;
+    measurement.b = measureCurrentImage_;
+    measurements_.append(measurement);
+    viewport()->update();
+    emit measurementAdded(pixels);
+    if (undoStack_ != nullptr) {
+        undoStack_->push(new ViewStateCommand(this, before, captureViewState(), QStringLiteral("测距")));
+    }
+}
+
+bool ImageCanvas::ViewState::operator==(const ViewState& other) const {
+    return quarterTurns == other.quarterTurns && mirrorH == other.mirrorH &&
+           mirrorV == other.mirrorV && inverted == other.inverted &&
+           windowWidth == other.windowWidth && windowLevel == other.windowLevel &&
+           qFuzzyCompare(zoom, other.zoom) && measurements == other.measurements;
+}
+
+ImageCanvas::ViewState ImageCanvas::captureViewState() const {
+    ViewState state;
+    state.quarterTurns = quarterTurns_;
+    state.mirrorH = mirrorCountHorizontal_;
+    state.mirrorV = mirrorCountVertical_;
+    state.inverted = inverted_;
+    state.windowWidth = lut_.windowWidth();
+    state.windowLevel = lut_.windowLevel();
+    state.zoom = zoom_;
+    state.measurements = measurements_;
+    return state;
+}
+
+void ImageCanvas::restoreViewState(const ViewState& state) {
+    if (sourceImage_.isNull()) return;
+
+    const bool geometryChanged = quarterTurns_ != state.quarterTurns ||
+                                 mirrorCountHorizontal_ != state.mirrorH ||
+                                 mirrorCountVertical_ != state.mirrorV;
+    quarterTurns_ = state.quarterTurns;
+    mirrorCountHorizontal_ = state.mirrorH;
+    mirrorCountVertical_ = state.mirrorV;
+
+    const bool invertChanged = inverted_ != state.inverted;
+    inverted_ = state.inverted;
+
+    if (geometryChanged) {
+        rebuildTransformedImage();
+        // 数据层要跟着搬坐标（与 rotateQuarter / mirror* 一致）。
+        emit overlaysTransformed(quarterTurns_, isMirroredHorizontally(), isMirroredVertically());
+    }
+
+    setWindowLevel(state.windowWidth, state.windowLevel);
+    if (invertChanged) refreshPixmap();  ///< setWindowLevel 没变时不会重画
+
+    measurements_ = state.measurements;
+    if (state.zoom > 0.0 && std::abs(state.zoom - zoom_) > 1e-9) setZoom(state.zoom);
+
+    viewport()->update();
+}
+
+void ImageCanvas::drawMeasurements(QPainter* painter) {
+    if (measurements_.isEmpty() && !measuring_) return;
+
+    painter->save();
+    QFont font = painter->font();
+    font.setPointSize(10);
+    painter->setFont(font);
+    const QFontMetrics metrics(font);
+
+    const auto drawOne = [&](const QPointF& aImage, const QPointF& bImage, bool inProgress) {
+        const QPointF a = mapFromScene(aImage);
+        const QPointF b = mapFromScene(bImage);
+        QPen pen(QColor(Theme::Canvas::kSelection), 1.5,
+                 inProgress ? Qt::DashLine : Qt::SolidLine);
+        pen.setCosmetic(true);  ///< 不随缩放变粗
+        painter->setPen(pen);
+        painter->drawLine(a, b);
+
+        // 两端各一条短竖线，像尺寸标注的界线。
+        const QPointF normal(-(b - a).y(), (b - a).x());
+        const double normalLength = std::hypot(normal.x(), normal.y());
+        if (normalLength > 1e-6) {
+            const QPointF unit = normal / normalLength * 6.0;
+            painter->drawLine(a - unit, a + unit);
+            painter->drawLine(b - unit, b + unit);
+        }
+
+        // 长度：已标定 → mm；未标定 → px 并注明「未标定」。
+        bool calibrated = false;
+        const double mm = Geometry::lengthMm(aImage, bImage, spacing_, &calibrated);
+        const QString text =
+            calibrated
+                ? QStringLiteral("%1 mm").arg(mm, 0, 'f', 2)
+                : QStringLiteral("%1 px（未标定）")
+                      .arg(std::hypot((bImage - aImage).x(), (bImage - aImage).y()), 0, 'f', 1);
+
+        const QRect box = metrics.boundingRect(text).adjusted(5, 2, -5, -2);
+        const QPointF mid((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0);
+        const QPointF anchor(mid.x() + 8.0, mid.y() - 8.0 - box.height());
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor(Theme::Canvas::kOverlayBg));
+        painter->drawRect(QRectF(anchor, box.size()));
+        painter->setPen(QColor(Theme::Canvas::kOverlayText));
+        painter->drawText(QRectF(anchor, box.size()), Qt::AlignCenter, text);
+    };
+
+    for (const Measurement& measurement : measurements_) {
+        drawOne(measurement.a, measurement.b, /*inProgress=*/false);
+    }
+    if (measuring_) drawOne(measureStartImage_, measureCurrentImage_, /*inProgress=*/true);
+    painter->restore();
 }
 
 void ImageCanvas::setCrosshairVisible(bool visible) {
@@ -499,6 +671,8 @@ int ImageCanvas::hitTestOverlay(const QPointF& imagePos) const {
     // 反向遍历：Z 值大（后添加 / 后画）的框在上面，点它就该选它。
     const QVector<DefectOverlay> mapped = mappedOverlays();
     for (int index = static_cast<int>(mapped.size()) - 1; index >= 0; --index) {
+        // 被过滤 / 隐藏的框不可命中。
+        if (mapped.at(index).hidden) continue;
         const QRectF rect = mapped.at(index).rect();
         if (rect.isEmpty()) continue;
         // 容差 3px：低倍率下细框几乎点不中。
@@ -511,6 +685,16 @@ void ImageCanvas::setOverlayDrawEnabled(bool enabled) {
     if (overlayDrawEnabled_ == enabled) return;
     overlayDrawEnabled_ = enabled;
     setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
+    viewport()->update();
+}
+
+void ImageCanvas::setOverlayOpacity(double opacity) {
+    const double clamped = std::min(1.0, std::max(0.1, opacity));
+    if (std::abs(clamped - overlayOpacity_) < 1e-6) return;
+    overlayOpacity_ = clamped;
+    for (CanvasOverlayItem* item : overlayItems_) {
+        if (item != nullptr) item->setOpacity(overlayOpacity_);
+    }
     viewport()->update();
 }
 
@@ -545,8 +729,10 @@ void ImageCanvas::rebuildOverlayItems() {
         overlay.selected = (index == selectedOverlay_);
         auto* item = new CanvasOverlayItem(overlay);
         item->setIndex(index);
-        item->setLabelContext(&overlayLabels_);
         item->setZValue(kZAnnotation);
+        // 过滤 / 全局隐藏：不显示（命中测试也会跳过，见 hitTestOverlay）。
+        item->setVisible(!overlay.hidden);
+        item->setOpacity(overlayOpacity_);
         scene_->addItem(item);
         overlayItems_.append(item);
     }
@@ -588,9 +774,9 @@ void ImageCanvas::resetWindowLevel() {
 
 QString ImageCanvas::toolModeName() const {
     switch (toolMode_) {
-        case ToolMode::kInspect: return tr("选择");
-        case ToolMode::kDraw: return tr("框选区域");
-        case ToolMode::kPan: return tr("拖动画布");
+        case ToolMode::kInspect: return QStringLiteral("选择");
+        case ToolMode::kDraw: return QStringLiteral("框选区域");
+        case ToolMode::kPan: return QStringLiteral("拖动画布");
     }
     return {};
 }
@@ -647,9 +833,32 @@ bool ImageCanvas::handleToolPress(const QPointF& imagePos, Qt::MouseButton butto
         }
 
         case ToolMode::kInspect: {
+            // 「选择」态：可选中 / 移动 / 缩放**已有**框，但**不画新框**。
+            // ⚠️ 与 kDraw 一样先判把手、再判整框（贴着角拖才是改大小）。
+            const ResizeHandle handle = hitTestHandle(imagePos);
+            const int target = handleTargetAt(imagePos);
+            if (handle != ResizeHandle::kNone && target >= 0) {
+                const QVector<DefectOverlay> mapped = mappedOverlays();
+                dragOriginRect_ = mapped.at(target).rect();
+                activeHandle_ = handle;
+                movingOverlay_ = true;
+                dragOverlayIndex_ = target;
+                setSelectedOverlay(target);
+                return true;
+            }
             const int hit = hitTestOverlay(imagePos);
-            setSelectedOverlay(hit);
-            emit overlayClicked(imagePos, hit);
+            if (hit >= 0) {
+                setSelectedOverlay(hit);
+                emit overlayClicked(imagePos, hit);
+                movingOverlay_ = true;
+                activeHandle_ = ResizeHandle::kNone;  ///< 这次是「移动」
+                dragOverlayIndex_ = hit;
+                dragOriginRect_ = mappedOverlays().at(hit).rect();
+                return true;
+            }
+            // 点空白：只取消选中，不画框。
+            setSelectedOverlay(-1);
+            emit overlayClicked(imagePos, -1);
             return true;
         }
     }
@@ -752,52 +961,7 @@ void ImageCanvas::drawForeground(QPainter* painter, const QRectF& rect) {
     painter->resetTransform();
     painter->setRenderHint(QPainter::Antialiasing, true);
 
-    // 标签避让上下文每帧清空 —— 否则上一帧的标签会永久占位，
-    // 新一帧所有标签都被判为「撞了」而消失。
-    overlayLabels_.reset();
-
     const QRectF viewportRect = QRectF(viewport()->rect());
-
-    // -- 标尺 -------------------------------------------------------------
-    if (rulersVisible_ && !image_.isNull() && spacing_.isValid()) {
-        painter->save();
-        painter->setPen(QPen(QColor(Theme::Canvas::kRuler), 1.0));
-
-        const double stepMm = Geometry::rulerStepMm(zoom(), spacing_);
-        const QPointF originScene = mapToScene(QPoint(0, 0));
-
-        // 上标尺：沿屏幕 x 方向铺刻度，标注 mm 值。
-        double startMm = std::floor(originScene.x() * spacing_.xMillimeters() / stepMm) * stepMm;
-        const double endSceneX = mapToScene(viewport()->width(), 0).x();
-        while (startMm <= endSceneX * spacing_.xMillimeters()) {
-            const double sceneX = startMm / spacing_.xMillimeters();
-            const int x = int(mapFromScene(sceneX, 0).x());
-            painter->drawLine(x, 0, x, 8);
-            if (startMm >= 0.0) {
-                painter->drawText(x + 2, 9, QString::number(int(std::lround(startMm))));
-            }
-            startMm += stepMm;
-        }
-
-        // 左标尺：沿屏幕 y 方向铺刻度。
-        double startMmY = std::floor(originScene.y() * spacing_.yMillimeters() / stepMm) * stepMm;
-        const double endSceneY = mapToScene(0, viewport()->height()).y();
-        while (startMmY <= endSceneY * spacing_.yMillimeters()) {
-            const double sceneY = startMmY / spacing_.yMillimeters();
-            const int y = int(mapFromScene(0, sceneY).y());
-            painter->drawLine(0, y, 8, y);
-            if (startMmY >= 0.0) {
-                // 旋转 90° 竖排，免得竖标尺的数字横着糊在图像上。
-                painter->save();
-                painter->translate(9, y);
-                painter->rotate(90);
-                painter->drawText(0, 0, QString::number(int(std::lround(startMmY))));
-                painter->restore();
-            }
-            startMmY += stepMm;
-        }
-        painter->restore();
-    }
 
     // -- 十字光标（Z=30，最上层）------------------------------------------
     // -- 十字光标 ---------------------------------------------------------
@@ -819,6 +983,9 @@ void ImageCanvas::drawForeground(QPainter* painter, const QRectF& rect) {
 
     // -- 像素间距标定线 ---------------------------------------------------
     drawCalibrationOverlay(painter);
+
+    // -- 图上测距线 -------------------------------------------------------
+    drawMeasurements(painter);
 
     // -- 左上角信息叠加：W / L / S -----------------------------------------
     {
@@ -878,7 +1045,7 @@ void ImageCanvas::drawForeground(QPainter* painter, const QRectF& rect) {
         // 兜底提示。**页面应当通过 setEmptyHint() 注入自己的话术** ——
         // 只有页面知道用户是从哪进来的、下一步该去哪。
         painter->drawText(viewportRect, Qt::AlignCenter,
-                          emptyHint_.isEmpty() ? tr("未载入影像") : emptyHint_);
+                          emptyHint_.isEmpty() ? QStringLiteral("未载入影像") : emptyHint_);
         painter->restore();
     }
 }
@@ -890,25 +1057,39 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* event) {
     crosshairInside_ = viewport()->rect().contains(event->position().toPoint());
 
     const QPointF imagePos = viewToImage(crosshairPos_);
+    // 测距模式：实时预览第二点。
+    if (measureEnabled_ && measuring_) {
+        measureCurrentImage_ = imagePos;
+        viewport()->update();
+    }
     if (draggingSpacing_) {
         handleCalibrationMove(imagePos);
+    } else if (dragging_ && panning_) {
+        // 拖拽平移：按视口位移反向拖滚动条。
+        const QPointF delta = event->position() - panStartViewPos_;
+        horizontalScrollBar()->setValue(panStartH_ - int(delta.x()));
+        verticalScrollBar()->setValue(panStartV_ - int(delta.y()));
     } else if (dragging_) {
         dragCurrentImage_ = imagePos;
         handleToolMove(imagePos);
     } else {
         // 没在拖拽时才算悬停 —— 拖动过程中光标要保持，否则手一抖光标
         // 就从「缩放」跳回「箭头」，用户会以为操作断了。
-        const int hovered = (toolMode_ == ToolMode::kDraw && !calibratingSpacing_)
+        const bool editMode = toolMode_ == ToolMode::kDraw || toolMode_ == ToolMode::kInspect;
+        const int hovered = (editMode && !calibratingSpacing_ && !measureEnabled_)
                                 ? hitTestOverlay(imagePos)
                                 : -1;
         if (hovered != hoveredOverlay_) {
             hoveredOverlay_ = hovered;
             viewport()->update();  ///< 把手要跟着换框
         }
-        if (toolMode_ == ToolMode::kDraw && !calibratingSpacing_) {
+        if (editMode && !calibratingSpacing_ && !measureEnabled_) {
             setCursor(cursorForPosition(imagePos));
         }
     }
+
+    // 测距模式一律十字光标。
+    if (measureEnabled_) setCursor(Qt::CrossCursor);
 
     if (crosshairVisible_) viewport()->update();
 
@@ -927,6 +1108,28 @@ void ImageCanvas::mousePressEvent(QMouseEvent* event) {
     dragStartImage_ = imagePos;
     dragCurrentImage_ = imagePos;
 
+    // 测距模式优先于一切：左键点两点落线，右键清空。
+    if (measureEnabled_ && !image_.isNull()) {
+        if (event->button() == Qt::LeftButton) {
+            if (!measuring_) {
+                measuring_ = true;
+                measureStartImage_ = imagePos;
+                measureCurrentImage_ = imagePos;
+            } else {
+                measureCurrentImage_ = imagePos;
+                finishMeasurement();
+            }
+            viewport()->update();
+            event->accept();
+            return;
+        }
+        if (event->button() == Qt::RightButton) {
+            clearMeasurements();
+            event->accept();
+            return;
+        }
+    }
+
     // 标定优先：它是被按钮触发的一次性模态，期间画布上只有这一件事可做。
     if (handleCalibrationPress(imagePos)) {
         event->accept();
@@ -936,7 +1139,20 @@ void ImageCanvas::mousePressEvent(QMouseEvent* event) {
     // 工具优先：命中就自己处理完，不再走默认的命中 / 选中逻辑。
     // 早先这里内联了一大段「框命中 → 选中 → 拖动 / 画新框」的分发，
     // 导致 ToolMode 形同虚设 —— 无论切到哪个工具，行为都一样。
-    if (handleToolPress(imagePos, event->button(), event->modifiers())) {
+    const bool handled = handleToolPress(imagePos, event->button(), event->modifiers());
+
+    // 平移（拖动画布工具 / 中键 / Shift+左键）：记下起点，之后由 mouseMove
+    // 拖滚动条。⚠️ 这条以前只把 panning_ 置位、**没人真的滚**，所以「拖动画布」
+    // 按钮点了没反应。
+    if (panning_) {
+        panStartViewPos_ = event->position();
+        panStartH_ = horizontalScrollBar()->value();
+        panStartV_ = verticalScrollBar()->value();
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    if (handled) {
         event->accept();
         return;
     }
@@ -957,7 +1173,12 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent* event) {
         movingOverlay_) {
         handleToolRelease(imagePos);
         dragging_ = false;
+        const bool wasPanning = panning_;
         panning_ = false;
+        // 松开后把光标还原（拖拽期间是 ClosedHand）。
+        if (wasPanning) {
+            setCursor(toolMode_ == ToolMode::kPan ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        }
         event->accept();
         return;
     }
@@ -991,17 +1212,41 @@ void ImageCanvas::resizeEvent(QResizeEvent* event) {
 }
 
 void ImageCanvas::wheelEvent(QWheelEvent* event) {
-    const int delta = event->angleDelta().y();
-    if (delta == 0) {
+    if (image_.isNull()) {
         QGraphicsView::wheelEvent(event);
         return;
     }
-    if (image_.isNull()) return;
 
-    const double factor = std::pow(kWheelStep, delta / 120.0);
-    // ⌃/Ctrl + 滚轮在 Qt 里可能已被系统占用做别的，这里不拦截修饰键，
-    // 只按滚轮方向缩放，与主流看片软件一致。
-    setZoom(zoom() * factor, event->position());
+    // 优先用像素增量（触控板给的是连续小像素），否则用角度增量（鼠标每格 120）。
+    QPoint delta = event->pixelDelta();
+    if (delta.isNull()) delta = event->angleDelta();
+
+    // ⌃/Ctrl（macOS 也认 ⌘）→ 缩放，以光标为锚点。
+    if (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier)) {
+        const int dy = delta.y() != 0 ? delta.y() : event->angleDelta().y();
+        if (dy == 0) {
+            event->accept();
+            return;
+        }
+        // 每格（120）缩放 wheelZoomStepPercent_%；高分辨率滚轮是 120 的分数。
+        const double base = 1.0 + wheelZoomStepPercent_ / 100.0;
+        const double factor = std::pow(base, dy / 120.0);
+        setZoom(zoom() * factor, event->position());
+        event->accept();
+        return;
+    }
+
+    // 其余：平移。Shift（或纯横向滚轮）→ 左右，否则上下。
+    const bool horizontal =
+        (event->modifiers() & Qt::ShiftModifier) || (delta.x() != 0 && delta.y() == 0);
+    const int step = horizontal ? (delta.x() != 0 ? delta.x() : delta.y()) : delta.y();
+    if (step != 0) {
+        if (horizontal) {
+            horizontalScrollBar()->setValue(horizontalScrollBar()->value() - step);
+        } else {
+            verticalScrollBar()->setValue(verticalScrollBar()->value() - step);
+        }
+    }
     event->accept();
 }
 
@@ -1009,13 +1254,12 @@ void ImageCanvas::scheduleFitAfterResize() {
     if (fittingAfterResize_ || image_.isNull()) return;
     if (zoom_ <= 0.0) return;
 
-    // 只有「图比视口大/小很多」才重适配 —— 用户手动放大到 400% 后拖窗口，
-    // 不该被拽回全图显示。用一个宽松阈值（差 5% 以内视为已适配）。
-    const double viewportWidth = std::max(1, viewport()->width());
-    const double viewportHeight = std::max(1, viewport()->height());
-    const double fitScale =
-        std::min(viewportWidth / image_.width(), viewportHeight / image_.height());
-    if (std::abs(fitScale - zoom_) / std::max(1e-6, fitScale) < 0.05) return;
+    // ⚠️ **只**在「自动适配」状态下重适配：用户手动放大 / 缩小之后，窗口
+    //    尺寸变化不该抢他的缩放。
+    //    此前这里比的是「当前缩放与 fit 的差」，方向反了 —— 放大后（差得远）
+    //    反而被拽回 fit，导致「只能缩小、不能放大」（放大时滚动条出现 →
+    //    viewport 尺寸变化 → resizeEvent → 被拽回）。
+    if (!autoFit_) return;
 
     fittingAfterResize_ = true;
     fitToView();
@@ -1116,7 +1360,7 @@ void ImageCanvas::drawCalibrationOverlay(QPainter* painter) {
         // 拉的是不是那条 100mm 的参考线。
         const double pixels = std::hypot((spacingEndImage_ - spacingStartImage_).x(),
                                          (spacingEndImage_ - spacingStartImage_).y());
-        const QString text = tr("%1 px").arg(pixels, 0, 'f', 1);
+        const QString text = QStringLiteral("%1 px").arg(pixels, 0, 'f', 1);
         QFont font = painter->font();
         font.setPointSize(10);
         painter->setFont(font);
@@ -1130,7 +1374,7 @@ void ImageCanvas::drawCalibrationOverlay(QPainter* painter) {
         painter->drawText(QRectF(anchor, box.size()), Qt::AlignCenter, text);
     } else {
         // 还没起手：给一句操作提示，免得用户不知道现在该干什么。
-        const QString text = tr("沿已知尺寸拖一条参考线（Esc 取消）");
+        const QString text = QStringLiteral("沿已知尺寸拖一条参考线（Esc 取消）");
         QFont font = painter->font();
         font.setPointSize(10);
         painter->setFont(font);
@@ -1154,6 +1398,63 @@ void ImageCanvas::keyPressEvent(QKeyEvent* event) {
         event->accept();
         return;
     }
+    // Esc 取消**进行中**的测距（第一条线未落定时）。已完成的线保留，
+    // 用右键清空。
+    if (event->key() == Qt::Key_Escape && measuring_) {
+        measuring_ = false;
+        viewport()->update();
+        event->accept();
+        return;
+    }
+
+    // 撤销 / 重做：画布拿着焦点，按键先到这里（比页面上的 QAction 稳）。
+    if (event->modifiers() & Qt::ControlModifier) {
+        const bool shift = event->modifiers() & Qt::ShiftModifier;
+        if (event->key() == Qt::Key_Z && !shift) {
+            emit undoRequested();
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Y || (event->key() == Qt::Key_Z && shift)) {
+            emit redoRequested();
+            event->accept();
+            return;
+        }
+    }
+
+    // -- 选中框的键盘操作（labelme 式）-------------------------------------
+    if (selectedOverlay_ >= 0 && isOverlayEditable(selectedOverlay_)) {
+        if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+            emit overlayDeleteRequested(selectedOverlay_);
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_D && (event->modifiers() & Qt::ControlModifier)) {
+            emit overlayDuplicateRequested(selectedOverlay_);
+            event->accept();
+            return;
+        }
+        const double step = (event->modifiers() & Qt::ShiftModifier) ? 10.0 : 1.0;
+        double dx = 0.0;
+        double dy = 0.0;
+        switch (event->key()) {
+            case Qt::Key_Left: dx = -step; break;
+            case Qt::Key_Right: dx = step; break;
+            case Qt::Key_Up: dy = -step; break;
+            case Qt::Key_Down: dy = step; break;
+            default: break;
+        }
+        if (dx != 0.0 || dy != 0.0) {
+            const QVector<DefectOverlay> mapped = mappedOverlays();
+            if (selectedOverlay_ < mapped.size()) {
+                const QRectF moved = mapped.at(selectedOverlay_).rect().translated(dx, dy);
+                emit overlayMoved(selectedOverlay_, moved.topLeft(), moved.bottomRight());
+                event->accept();
+                return;
+            }
+        }
+    }
+
     QGraphicsView::keyPressEvent(event);
 }
 
@@ -1195,6 +1496,8 @@ bool ImageCanvas::isOverlayEditable(int index) const {
     if (index >= mapped.size()) return false;
     // ⚠️ 已软删的缺陷不给把手。拖动或缩放一条「已删除」的记录没有意义，
     //    而且写回时会被 DefectPanel 拒绝，表现为「拖了但没反应」。
+    //    被过滤 / 隐藏的框同样不给 —— 它在屏幕上看不见。
+    if (mapped.at(index).hidden) return false;
     return !mapped.at(index).deleted;
 }
 
@@ -1346,7 +1649,7 @@ void ImageCanvas::drawResizeHandles(QPainter* painter) const {
     painter->resetTransform();
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setPen(QPen(QColor(Theme::Canvas::kSelection), 1.0));
-    painter->setBrush(QColor(Theme::Dark::kPanel));
+    painter->setBrush(Theme::panel());
 
     const double r = kHandleRadius;
     const double left = viewRect.left();

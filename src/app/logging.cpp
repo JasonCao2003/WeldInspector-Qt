@@ -32,7 +32,30 @@ struct SinkImpl {
     QTextStream stream;
     bool open = false;
     QDate date;
+    /// 当前文件里的记录条数（含打开时从磁盘数出的存量）。
+    int entries = 0;
 };
+
+/// 记录头：`2026-09-30 17:05:12 [INFO] ...`。续行（traceback）不带它。
+bool isRecordHead(const QString& line) {
+    static const QRegularExpression re(
+        QStringLiteral("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} \\[[A-Z]+\\]"));
+    return re.match(line.trimmed()).hasMatch();
+}
+
+/// 数一个日志文件里的记录条数（去尾空行后逐行判记录头）。
+int countEntriesInFile(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return 0;
+    QTextStream stream(&file);
+    const QStringList lines = stream.readAll().split(QLatin1Char('\n'));
+    file.close();
+    int count = 0;
+    for (const QString& line : lines) {
+        if (isRecordHead(line)) ++count;
+    }
+    return count;
+}
 
 int levelValue(const QString& level) {
     const QString name = level.toUpper();
@@ -150,10 +173,55 @@ void Logger::writeTo(Sink& sink, const QString& level, const QString& loggerName
         openSink(&sink);
     } else {
         rotateIfNeeded(sink);
+        // ⚠️ 跨天轮转会把文件关掉改名；不在这里补开，紧随其后的这条
+        //    记录会写进一个已关闭的句柄（静默丢失）。
+        if (!impl.open) openSink(&sink);
     }
 
     impl.stream << line << Qt::endl;
     impl.stream.flush();
+    ++impl.entries;
+    // 超出上限就从头裁掉，只留最新 kLogMaxEntries 条。
+    if (impl.entries > kLogMaxEntries) trimToMaxEntries(sink);
+}
+
+void Logger::trimToMaxEntries(Sink& sink) {
+    SinkImpl& impl = sink.impl;
+    if (!impl.open) return;
+
+    impl.stream.flush();
+    impl.file.close();
+    impl.open = false;
+
+    QFile in(impl.basePath);
+    QStringList lines;
+    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QTextStream stream(&in);
+        lines = stream.readAll().split(QLatin1Char('\n'));
+        in.close();
+    }
+    while (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
+
+    // 记录起点：每条记录从它的记录头开始（续行跟着走）。
+    QVector<int> starts;
+    for (int i = 0; i < lines.size(); ++i) {
+        if (isRecordHead(lines.at(i))) starts.append(i);
+    }
+    int keepFrom = 0;
+    if (starts.size() > kLogMaxEntries) keepFrom = starts.at(starts.size() - kLogMaxEntries);
+
+    // 重写文件：只保留 keepFrom 起的部分（含末条记录的续行）。
+    QFile out(impl.basePath);
+    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        QTextStream stream(&out);
+        for (int i = keepFrom; i < lines.size(); ++i) stream << lines.at(i) << '\n';
+        stream.flush();
+        out.close();
+    }
+
+    // 重新以追加方式打开（openSink 会顺带把 records 数重新数准）。
+    impl.entries = 0;
+    openSink(&sink);
 }
 
 void Logger::openSink(Sink* sink) {
@@ -164,6 +232,9 @@ void Logger::openSink(Sink* sink) {
     impl.stream.setDevice(&impl.file);
     impl.date = QDate::currentDate();
     impl.open = true;
+    // 磁盘上可能已有存量（追加打开还没轮转过）—— 数出来当起始计数，
+    // 否则「重启后继续写」永远不会触发裁剪。
+    impl.entries = countEntriesInFile(impl.basePath);
 }
 
 void Logger::rotateIfNeeded(Sink& sink) {

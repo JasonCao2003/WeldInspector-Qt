@@ -7,6 +7,356 @@ M1~M7）的进展，同时记录对本仓库既有代码的修改。
 
 ---
 
+## [重构] 移除多语言（i18n）实现 — 未发布
+
+工业单机场景用不到多语言，维护翻译反而是负担。整体移除，界面**仅中文**。
+
+### 删除
+
+- `src/app/language.{h,cpp}`（`AppLanguage`：候选语言 / 显示名 / 读写 QSettings /
+  装 `QTranslator`）。
+- `translations/`（`weldinspector_zh_TW.ts` / `weldinspector_en.ts` / `README.md`）。
+- 设置页「界面 → 界面语言」下拉、`SettingsPage::onLanguageChanged()`。
+- CMake 里整段翻译构建（`find_program(lupdate/lrelease)`、`.ts → .qm`、
+  `weld_translations` 目标、安装 `.qm`、`translations` 提取目标）。
+- `main.cpp` 启动时的 `AppLanguage::install(app)`。
+- 测试：`tst_tools` 的 5 条语言用例、`tst_review_page` 的
+  `englishLanguageActuallyRendersEnglish`（含 `review_page_en.png` 截图产出）。
+
+### 改为纯字面量
+
+- 全仓 `tr(...)` → `QStringLiteral(...)`；`QCoreApplication::translate("ctx", ...)`
+  → `QStringLiteral(...)`；`QT_TRANSLATE_NOOP("ctx", ...)` → 裸字面量。
+- 删掉两个翻译辅助函数（`ToolBarBuilder.cpp` / `review_document.cpp` 里的
+  `QString tr(const char*)`）。
+- ⚠️ 稳定标识仍走 `QAction::objectName`（不是界面文字），所以以后改文案
+  不会让快捷键设置失效 —— 这条约束保留。
+
+### 文档 / 清理
+
+- `README.md`：删「多语言」章节与目录树里的 `translations/`，7.7 改为
+  「界面仅中文」；`待完善清单.md` 删多语言相关条目并重排编号。
+- `.gitignore` 去掉 `*.qm` 规则。
+
+---
+
+## [重构] 人工复核右栏收拢 + 点击图中缺陷弹「复核操作」 — 未发布
+
+### 改动
+
+右栏原为四页签（缺陷复核 / 评片信息 / 图片工具 / 设置），信息密度低、与
+「对着 AI 结果逐条确认」的动线不符。收拢为「缺陷列表 + 质量等级」两块：
+
+| 页签 / 控件 | 去向 |
+|---|---|
+| 缺陷列表 | **保留**（表格 + 一行影像级小按钮：间距标定 / 导入） |
+| 质量等级 | **保留**，并入原「评片信息」的标准下拉 |
+| 评片信息 | 标准 →「质量等级」；合格 / 不合格单选由「评定结论」代表 |
+| 图片工具 | 移除；W/L 与缩放读数移到状态栏的 permanent widget |
+| 设置 | 语言 → 左侧「设置」页；默认间距 / 十字光标 / 同步标尺随页签移除 |
+| 复核操作（类别 / 等级 / 备注 / 删除 / 恢复）| 移入点击图中缺陷时的对话框 |
+
+`PropertyPanel` 回到「外部页签容器」的定位，不再内置任何与数据库 / 应用
+设置耦合的页面。
+
+### 交互
+
+* 点缺陷列表某行 → 图中高亮该框并出现缩放把手，可直接拖角改大小；
+* 点图中的缺陷框 → 弹出「复核操作」对话框（改类别 / 等级 / 备注，删除 / 恢复）。
+
+⚠️ 弹窗**不能**直接接 `ImageCanvas::overlayClicked`：该信号在**鼠标按下**
+时发出，此后画布才把自己置成「正在拖动这一条」。若在信号槽里 `exec()` 模态，
+随后的鼠标释放会被对话框吃掉，画布永远等不到释放 —— 表现是「关掉对话框后
+框跟着光标跑，松手才落位」。改为在 `ReviewPage::eventFilter` 里监听视口的
+鼠标**释放**，用按下 / 释放的位移差判定是不是一次「点击」（拖动框 / 缩放 / 画框
+都不算），再用 `QTimer::singleShot(0)` 延后一拍弹窗，等画布把这轮释放处理干净。
+
+### 数据
+
+导出评定 JSON 的评片标准改读 `DefectPanel::standard()`；`verdict` 与
+`qualityGrade` 同源，都由「评定结论」下拉写入。
+
+### 设置页改为子模块切换
+
+「设置」页原把六组（运行参数 / 模型管理 / 缺陷类别 / 评定配置与判据 /
+快捷键 / 数据）纵向铺开，要一路滚到底。改为**顶部一排可勾选按钮**点击切换，
+下方 `QStackedWidget` 每次只显示一组；每组各自包在 `QScrollArea` 里，
+长页面（快捷键、评定判据）各滚各的。
+
+### 设置页表格列宽自适应（内容为主 + 填满剩余）
+
+设置页的四张表（模型 / 缺陷类别 / 评定判据 / 快捷键）列宽改为**自适应**：
+
+- 每列先按 **表头 / 单元格文字 / 单元格控件（快捷键录制框）** 最宽者定基准；
+- 总宽小于视口时，把富余**按基准比例摊平填满**；
+- 超出时按比例压缩但不低于最小宽度（压不下则横向滚动）；
+- 列仍是 `Interactive`，可手动拖动（拖动结果在下一次尺寸变化 / reload 前保留）。
+
+新增 `fitColumnsToContent()`。`SettingsPage` 装了一个事件过滤器，在每张表
+viewport 的 `Resize` / `Show` 时重跑它 —— 这样窗口大小一变，列宽就跟着
+「内容为主 + 填满剩余」地重排。`fitColumns()`（比例固定宽度）仍给别的页面用。
+
+### 数据目录可修改并可整体搬迁
+
+「设置 → 数据」新增「更改数据目录…」：选一个新目录后，把现有数据（原图、
+展示图、导出、日志、模型、数据库及 WAL/SHM）**整体移动**过去，并记进
+QSettings（显式 org/app，因为 `AppPaths::create()` 在 QApplication 之前
+就要读它）。重启后按新目录打开数据库。
+
+因为库里存的是**相对路径**，数据库记录不受搬迁影响。
+
+⚠️ 数据库文件在运行中是打开着的：同盘用 rename（原子），跨盘退回
+「复制 + 删除」；移动前先 `PRAGMA wal_checkpoint(TRUNCATE)` 把 WAL 落盘，
+否则只搬 `.db` 会丢最近的写入。移动完成提示重启 —— 本进程的 `AppPaths`
+仍指向旧目录。
+
+⚠️ 已知边界（Windows）：正在写入的 `weldinspector.db` / 日志文件被系统锁定，
+rename 失败、复制后也删不掉原文件，搬迁会中途报错。遇到时请**关闭程序后
+手动移动**整个数据目录，再到设置里改路径（不影响 Linux）。
+
+目标必须是空目录；新旧目录互相包含一律拒绝。
+
+### 直尺改为图上测距
+
+工具栏「直尺」由「切换画布边缘 mm 刻度尺」改为**图上测距工具**：
+
+- 点第一个点 → 移动鼠标实时预览 → 再点第二个点落线；
+- 线上直接标长度：已标定显示 mm，未标定显示 px 并注明「未标定」；
+- 可累计多条；右键清空，Esc 取消进行中的一条；
+- 测距线只画在画布上，**不落库**；换图 / 旋转 / 镜像时清空。
+
+新增 `ImageCanvas::setMeasureEnabled / clearMeasurements / measurementCount`
+与 `measurementAdded` 信号。画布边缘刻度尺（`setRulersVisible`）随之下线，
+`Theme::Canvas::kRuler`、`kZRuler` 一并删除（不再有永远走不到的绘制分支）。
+
+⚠️ 交互与「像素间距标定」不同：标定是按下-拖动-松开的一次性动作；测距是
+点-移动-点。两者都在 `ImageCanvas` 里处理，但测距优先于工具分发，且在测距
+模式下点击不会弹「复核操作」对话框（`ReviewPage::eventFilter` 已加判断）。
+
+「根据像质计标定 mm/px」本期不做；长度换算仍用当前像素间距（DICOM 或
+人工标定值）。
+
+### 设置新增「界面」分组：语言 + 深/浅主题
+
+设置页新增「界面」子模块，集中三个选项：
+
+- **界面语言**：从「运行参数」移过来（行为不变，切换后重启生效）；
+- **界面主题**：深色（黑底）/ 浅色（白底），`UiSettings::darkTheme` 持久化，
+  启动时按它应用；
+- **缩放步长**：鼠标滚轮每一格的缩放幅度（%，默认 15），即时套到人工复核的
+  画布上（`SettingsPage::zoomStepChanged` → `ReviewPage::setZoomStepPercent`）。
+
+⚠️ 滚轮缩放步长老值是 `1.0015`（每格 **0.15%**）—— 几乎滚不出变化，正是这次
+要修的。新实现按百分比计算：`factor = (1 + percent/100)^(angleDelta/120)`，
+`UiSettings::zoomStepPercent` 持久化，钳在 [5, 100]。
+
+### 修复：只能缩小、不能放大
+
+`ImageCanvas::scheduleFitAfterResize()` 的判据**方向反了**：它是「当前缩放与
+fit 差 >5% 就重适配」。放大时（差得远）滚动条出现 → viewport 尺寸变化 →
+resizeEvent → 被拽回 fit；缩小不改变滚动条、不触发 resize，反而生效 —— 于是
+表现为「只能缩小、不能放大」。
+
+改为跟踪一个 `autoFit_` 状态：`fitToView()` 置真、`setZoom()` 置假；只有
+处于自动适配状态时，窗口尺寸变化才重适配。用户手动缩放后 resize 不再抢他的
+缩放。
+
+`Theme` 拆成 `Dark` / `Light` 两套色板 + 一份共用 QSS 模板，新增
+`Theme::apply(app, dark)` 与自绘用的 `accentHover()/disabled()/panel()`。
+
+⚠️ 关键点：图标颜色是 `ToolBarBuilder::build()` 时按**当前调色板**烘进
+QPixmap 的，切主题后必须重画。做法是把每个动作的字形存进一个 property,
+切主题时 `ToolBarBuilder::refreshIcons()` 按新调色板重画
+（`ReviewPage::refreshToolbarIcons` → `MainWindow::refreshToolbarIcons`）。
+
+⚠️ 画布**始终纯黑**（`Theme::Canvas` 与主题无关）—— 暗环境读片是硬要求，
+浅色主题只改面板/工具栏/菜单，不动图像区。
+
+### 复核页体验优化（参考 labelme）
+
+- **选中框的键盘操作**：`Delete`/`Backspace` 软删、`Ctrl+D` 复制一条、
+  方向键 ±1px 微调（`Shift` = 10px）。画布发 `overlayDeleteRequested` /
+  `overlayDuplicateRequested`，方向键复用 `overlayMoved` 写库路径。
+- **右键上下文菜单**（监听右键**释放**后延后一拍弹）：框上 → 编辑 / 复制 /
+  删除 / 恢复；空白 → 隐藏叠加框、适应宽度、撤销 / 重做。
+- **叠加框显隐与类别过滤**：`DefectOverlay::hidden`（仅显示层，不落库）+
+  画布命中 / 把手跳过隐藏框；右栏加「类别过滤」下拉与「隐藏叠加框」勾选，
+  列表与画布同步。
+- **叠加透明度**：右栏滑杆（10%–100%）→ `ImageCanvas::setOverlayOpacity`
+  （`QGraphicsItem::setOpacity`）。
+- **「适应宽度」入口**：接进上面的右键菜单（`fitToWidth()` 早就有实现，缺入口）。
+- **撤销 / 重做**（Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y，右键菜单也有）：
+  在**内存暂存**里撤销 / 重做（见下「暂存 + 确认修改」）。
+
+⚠️ 撤销栈在 `DefectPanel` 析构时要先 `disconnect` 再接 `indexChanged`：
+`QUndoStack` 析构会 `clear()` → 发下标变化 → 槽里 `refreshTable()` 会去碰
+已经删掉的子控件（实测析构期 SIGSEGV）。
+
+### 复核改为「暂存 + 确认修改」
+
+复核界面不再「改一下立刻写库」。所有缺陷改动（移动 / 缩放 / 类别 / 等级 /
+备注 / 新增 / 删除 / 恢复）先在**内存工作副本**（`DefectPanel::defects_`）里改：
+
+- `Ctrl+Z` / `Ctrl+Y`（以及 `Ctrl+Shift+Z`）在内存里撤销 / 重做（快照式
+  `QUndoCommand`）。按键在 **`ImageCanvas::keyPressEvent`** 里识别后发
+  `undoRequested` / `redoRequested` 信号转发到撤销栈 —— 画布拿着焦点，最稳；
+  页面级 `QAction` 快捷键在本项目里不生效（已保留作兜底）。
+- 右栏「确认修改」按钮把**全部**未确认改动一次性写库（走 Repository，
+  审计链照旧）；确认后清空撤销栈（**不能再撤**）；
+- 未确认时切换影像 / 切换页面 / 退出程序 → 弹「确认修改 / 放弃修改 / 取消」，
+  取消则中止该动作（切页会切回人工复核页）；
+- `committed_` = 上次落库快照，`defects_ != committed_` 即「有未确认改动」。
+
+⚠️ 写库时按 `committed_` 与 `defects_` 的差异逐条调用 `modifyDefect` /
+`deleteDefect` / `restoreDefect` / `addManualDefect`。新增行先给负的临时 id，
+确认后再从库里取回真 id。
+
+⚠️ **移除右栏「变更历史」入口**（按钮 + 弹窗）。审计仍照写
+（`defect_change_log` 不删），只是界面不再提供查看入口 —— 用户明确不需要。
+
+### 复核页工具改为「单选」+ 默认拖动画布
+
+- 进入人工复核页默认**拖动画布**（原来默认「框选区域」）。
+- 「拖动画布 / 框选区域 / 直尺」三个可勾选工具进**同一个互斥组**，任何时刻
+  只有一个在按（原来直尺不在组里、可与拖动/框选同时按）。
+- **点缺陷列表里的某一行** → 三个工具全部取消勾选，画布进入「选择」态：
+  可选中 / 移动 / 缩放**已有**框，但**不画新框、不平移、不测距**
+  （`ImageCanvas::ToolMode::kInspect` 现在也支持拖动与缩放把手）。
+- 换图不再强行把工具重置成「框选区域」；由进入页面时设的默认值决定。
+
+### 叠加框不再在框上显示文字（用颜色区分）
+
+`CanvasOverlayItem` 不再画「框上方两行文字」（类别 + 置信度/等级/尺寸）。
+
+- 类别靠**颜色**区分：与右栏缺陷表「类别」列同色（都走 `colorForLabel`），
+  扫一眼列表就能对上图中颜色。
+- 删掉了整套标签绘制与跨 item 的**标签避让**上下文（`OverlayLabelContext`、
+  `labelRect/paintLabel`、`ImageCanvas::overlayLabels_`）——它们是死代码了。
+- 文字信息（置信度 / 等级 / 尺寸 / 类别）仍在右栏表格里。
+
+⚠️ 导出留痕图**默认仍带类别文字**；是否烧框 / 带字由导出前的选项决定（见下）。
+
+### 导出可选「是否烧录标注 / 是否带类别文字」
+
+复核「另存为」与历史「批量导出」在导出前弹一个**导出选项**小对话框：
+
+- ☑ 烧录缺陷框到图片上（对应既有的 `ExportOptions::burnOverlays`）
+- ☑ 显示类别文字（框上沿）（新增 `ExportOptions::burnText`，仅在上一项勾选时可用）
+
+于是「交干净底图排版」= 两项都取消；「交带框不带字的对照图」= 只勾框；
+「交完整评片结论」= 两项都勾。
+
+- `renderDisplayImage(...)` 增加 `burnText` 形参（默认 true，不破坏既有调用）。
+- 复核「另存为」在 16bit TIFF（`renderGray16`，本来就不含叠加框）时**不弹**此框。
+- 历史「批量导出」**问一次、应用到本批全部**影像。
+- 新增 `ui/export_options_dialog.{h,cpp}`。
+- 标注 JSON 始终导出，不受选项影响。
+
+### 修复：导出 JSON 的 `imagePath` / 位深与实际写出的图不一致
+
+- **`imagePath` 指向不存在的文件**：复核「另存为」与历史「批量导出」以前把
+  库里的**原始文件名**（如 `IMG_xx.tif`）写进 JSON 的 `imagePath`，而实际
+  写出的是 `a.png` / `<id>_<原名>.png`。把 JSON 交给 labelme 时，它按
+  `imagePath` 找底图 → 找不到，标注悬空。
+  现在两处都写**实际导出的图片文件名**（`dr::io::exportImageFileName()`，
+  与落盘命名同一套规则：剥掉用户写的后缀、按 format 补），与图同目录同名前缀。
+- **位深不一致**：`imageBitDepth` 以前恒为 16，哪怕导出的是 8bit 的
+  PNG / JPEG / BMP。现在 8bit 导出写 8，只有 16bit TIFF 归档路径写 16。
+
+### 修复：导出的 JSON 被 labelme 拒绝加载（`flags` 不是全布尔）
+
+labelme 要求每个 shape 的 `flags` 是 **`str -> bool`**。我们以前把
+`confidence` / `severity_level` / `source` / `comment` / `result_id` 这些
+非布尔元数据也塞进 `flags`，labelme（7.x）判定文件损坏：
+
+```
+shapes[0]: flags must be dict of str to bool:
+{'comment': '', 'confidence': 0, 'result_id': 1, 'severity_level': 1, 'source': 'REVIEW'}
+```
+
+改法（`labelme_json.cpp` 与 `review_document.cpp` 两处同一套）：
+
+- `flags` 只写真正的布尔开关（`is_over_limit` 等，`int 0/1` 也会被强制成 `bool`）。
+- 其余元数据写进每个 shape 的**扩展对象 `weld`**。labelme 忽略未知键；
+  我们自己的 `readLabelme` / `readReviewDocument` 读回时把 `weld` 并回
+  `flags`，所以 `ReviewShape.flags` 对外仍是「一整包元数据」，round-trip 不变。
+
+### 复核页手势：Ctrl+滚轮缩放 / Shift+滚轮横移 / 滚轮纵移 + 修好「拖动画布」
+
+`ImageCanvas::wheelEvent` 之前**任何滚轮都缩放**。改为（对齐主流看片 / labelme）：
+
+| 手势 | 行为 |
+|---|---|
+| `Ctrl`（macOS 也认 `⌘`）+ 滚轮 | 以**光标为锚点**缩放（步长见「界面 → 缩放步长」） |
+| `Shift` + 滚轮（或横向滚轮） | 左右平移 |
+| 滚轮 | 上下平移 |
+
+优先用 `pixelDelta`（触控板连续滚动），没有才用 `angleDelta`（鼠标每格 120）。
+
+⚠️ **「拖动画布」工具以前是坏的**：`handleToolPress()` 只把 `panning_` 置位，
+`mouseMoveEvent` 里没有任何代码真的去滚 —— 按钮点了没反应。现在按下时记下
+起点视口坐标与滚动条值，移动时按位移反向拖滚动条；中键 / `Shift`+左键的临时
+平移同样走这条路径。拖拽期间光标是 `ClosedHand`，松开还原。
+
+### 历史任务页：多选 + 批量软删除 / 恢复
+
+- 表格改 `ExtendedSelection`（Ctrl / Cmd 点选、Shift 连选）。
+- 「软删除」「恢复」改为对**选中集合**批量执行，确认框带条数。
+- ⚠️ 顺手修一个既有坑：`image_id` 原来靠**行序**（`rowImageIds_`）映射，
+  但表格开着排序，点过表头排序后行序与查询顺序不一致 → 会删错 / 进错片。
+  改为把 `image_id` 存进第 0 列的 `Qt::UserRole`，取用时从单元格读。
+
+### 复核改位置 → 来源标记为「复核」
+
+复核员在人工复核里**移动 / 缩放**缺陷框后，`Repository::modifyDefect` 在写回
+新坐标的同时把 `defect_result.source` 改为 `REVIEW`（界面显示「复核」）。
+
+- 新增稳定代码 `SOURCE_REVIEW = "REVIEW"` + `sourceLabel()`（AI / 人工 / 复核）；
+  右栏「来源」列、智能评片页的来源列与虚线框都跟着区分。
+- ⚠️ **只有改位置**触发；改类别 / 等级 / 备注不动来源（用户明确要求）。
+  已经是 REVIEW 的不重复写。
+- 与 `MANUAL` 一样，`REVIEW` 缺陷在**重新检测**时不会被 `replaceAiDefects`
+  清掉（它只删 `source='AI'` 的）—— 人工校正的位置得以保留；代价是重检后
+  该缺陷会另出一条 AI 框，需要人工对照（与既有 MANUAL 行为一致）。
+
+### 历史任务页：分页器 + 批量导出（图片 + JSON）
+
+- **分页器**：`每页` 下拉（10 / 50 / 100 / 200 / 500）+ 首页 / 上一页 / 下一页 /
+  末页 + 「第 x / y 页」。总数用 `Repository::countImages`，取页用
+  `listImages(limit, offset)`（原来一次取 2000 条、没有分页）。
+- **批量导出**：操作条新增「批量导出（图 + JSON）」。**选中优先，否则当前筛选
+  全部**；选一个目录后逐张导出：
+  - 图片 = **渲染显示图**（`decodeRaw` 取 16bit → 默认窗宽窗位 LUT →
+    `renderDisplayImage` 烧上缺陷框）；
+  - 同名 JSON = `buildLabelme(...)`（含类别 / 置信度 / 严重度 / 超标 / 来源）。
+  - 输出名带 `image_id` 前缀，避免不同目录下同名文件互相覆盖；
+    解码失败会退回展示图，仍失败则计入失败列表。
+  - 有 `QProgressDialog`，可取消。
+- 顺带：导出范围用第 0 列 `Qt::UserRole` 里的 `image_id`（排序下不会取错行）。
+
+### 「设置」移到顶部菜单栏
+
+左侧导航不再有「设置」；顶部菜单栏在「文件 / 帮助」之间加了一个可点击的
+「设置(&S)」（`Ctrl+,`）。为支持「导航行 ≠ 页号」，`kNavEntries` 增加了显式
+`page` 字段，导航 `currentRowChanged` 改为映射到页号；设置页用
+`MainWindow::openSettings()` 直接切 stack（并清掉导航选中）。
+
+### 「日志」移到帮助菜单 + 每个日志文件只留 200 条
+
+- 左侧导航去掉「日志」；帮助菜单新增「日志(&L)」（`Ctrl+L`）打开日志页，
+  原来的「打开日志目录」改为「打开日志目录(&D)」（不再占 `Ctrl+L`）。
+  `MainWindow::openLogs()` 与 `openSettings()` 一样直接切 stack / 清导航选中，
+  `gotoPage(kPageLogs)` 也走它。
+- **日志文件本身**只保留最新 `kLogMaxEntries = 200` 条记录：
+  `Logger::writeTo` 每写一条就自增计数，超过 200 即 `trimToMaxEntries()` ——
+  按**记录**（不是行）裁，traceback 续行跟着所属记录一起保留 / 一起裁掉；
+  跨天轮转后计数归零，追加打开时先从磁盘把存量数出来。
+- 顺带修掉一个潜伏 bug：跨天轮转关掉文件后没有补开，紧随其后的那条记录
+  会写进已关闭的句柄（静默丢失）。
+- 日志页「行数」默认改为 200，底部说明补上「每个文件最多保留最近 200 条」。
+
+---
+
 ## [修复] 点「设置」页闪退 + 出厂快捷键撞键 — 未发布
 
 ### 症状

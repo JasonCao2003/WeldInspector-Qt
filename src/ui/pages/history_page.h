@@ -3,6 +3,7 @@
 // 过往检测记录的检索、软删除与恢复、导出 CSV。
 #pragma once
 
+#include <QVector>
 #include <QWidget>
 #include <memory>
 
@@ -29,6 +30,9 @@ public:
     /// 重新查询并刷新表格。
     void refresh();
 
+    /// 当前选中的影像 ID（多选，按表格行序）。供批量操作与测试用。
+    QVector<qint64> selectedImageIds() const;
+
 private slots:
     void onQuery();
     void onReset();
@@ -39,18 +43,31 @@ private slots:
     void onSoftDelete();
     void onRestore();
     void onExportCsv();
+    void onExportBatch();
+
+    // -- 分页 ---------------------------------------------------------------
+    void onFirstPage();
+    void onPrevPage();
+    void onNextPage();
+    void onLastPage();
+    void onPageSizeChanged(int index);
 
 private:
     void buildUi();
     /// 从库里重查当前筛选条件下的影像。
     void applyFilters();
+    /// 刷新分页控件（页码 / 按钮可用性）。
+    void updatePager();
 
     class MainWindow* mw_ = nullptr;
     Database* db_ = nullptr;
     Repository* repo_ = nullptr;
 
-    /// 当前表格对应的影像 ID（表格行 -> image_id）。
-    QVector<qint64> rowImageIds_;
+    /// 分页：当前页（0 起）、每页条数、总条数 / 总页数。
+    int page_ = 0;
+    int pageSize_ = 100;
+    int totalCount_ = 0;
+    int totalPages_ = 1;
 
     // 前向声明的类型（见文件顶部）。
     QComboBox* comboStatus_ = nullptr;
@@ -61,6 +78,14 @@ private:
     QPushButton* buttonReview_ = nullptr;
     QPushButton* buttonDelete_ = nullptr;
     QPushButton* buttonRestore_ = nullptr;
+
+    // 分页控件。
+    QComboBox* comboPageSize_ = nullptr;
+    QPushButton* buttonFirst_ = nullptr;
+    QPushButton* buttonPrev_ = nullptr;
+    QPushButton* buttonNext_ = nullptr;
+    QPushButton* buttonLast_ = nullptr;
+    QLabel* labelPage_ = nullptr;
 };
 
 }  // namespace weld

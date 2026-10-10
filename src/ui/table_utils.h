@@ -26,4 +26,14 @@ QVector<double> estimateColumnWeights(const QTableWidget* table, int count);
 void fitColumns(QTableWidget* table, const QVector<double>& weights = {},
                 int minWidth = 44, int margin = 16);
 
+/// 「内容为主 + 填满剩余」的自适应列宽。
+///
+/// 每列先按 表头 / 单元格文字 / 单元格控件（如快捷键录制框） 三者最宽的
+/// 定基准；若总宽小于视口，把富余**按基准比例摊平填满**；若超出，则按比例
+/// 压缩但不低于 minWidth（压不下就横向滚动）。列设成 Interactive，仍可拖动。
+///
+/// ⚠️ 表格尺寸变化后必须**重新调用**才会保持自适应。设置页用事件过滤器在
+///    viewport 的 Resize / Show 时重跑它（见 SettingsPage::eventFilter）。
+void fitColumnsToContent(QTableWidget* table, int minWidth = 56, int margin = 16);
+
 }  // namespace weld

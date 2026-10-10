@@ -35,6 +35,13 @@ public:
     static bool rulerSync();
     static void setRulerSync(bool enabled);
 
+    /// 滚轮缩放步长：每一格滚轮变化的百分比（默认 15 = 每格 ±15%）。
+    ///
+    /// ⚠️ 太小（如 1%）用户会觉得「滚了没反应」；太大（>100%）一滚就冲到
+    ///    头。钳在 [5, 100]，读出的非法值回落默认。
+    static int zoomStepPercent();
+    static void setZoomStepPercent(int percent);
+
 };
 
 }  // namespace weld

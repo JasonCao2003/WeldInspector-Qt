@@ -17,6 +17,27 @@ public:
     /// 按当前运行环境解析路径集合（开发运行 / 打包运行都走这个）。
     static AppPaths create(const QString& dataDirOverride = QString());
 
+    /// 用户在「设置」页选定的数据目录（跨会话持久化）；未设过返回空。
+    ///
+    /// ⚠️ 本函数在 QApplication 之前就会被调用（create → 解析数据目录），
+    ///    因此用**显式 org/app 的 QSettings**——默认 QSettings 依赖
+    ///    QCoreApplication 的应用名，那时还不存在。
+    static QString configuredDataDir();
+
+    /// 保存用户选定的数据目录。空串 = 清除（回到环境变量 / 默认解析）。
+    static void setConfiguredDataDir(const QString& dir);
+
+    /// 整体搬迁数据目录（含数据库文件与 WAL/SHM）。
+    ///
+    /// 目标必须为空；同盘走 rename（原子、快），跨盘退回「复制 + 删除」。
+    /// 目录里存的是**相对路径**，数据库记录不受搬迁影响。
+    ///
+    /// ⚠️ 调用方应在移动前 `PRAGMA wal_checkpoint(TRUNCATE)`，并把
+    ///    -wal / -shm 一并带走 —— 本函数搬的是整个目录内容，自然包含它们。
+    ///
+    /// @return 成功返回空串；失败返回可直接展示给用户的错误描述。
+    static QString moveDataDirectory(const QString& from, const QString& to);
+
     /// 默认数据目录：Windows 用 %LOCALAPPDATA%，其它用 $XDG_DATA_HOME。
     static QString userDataDir();
 

@@ -80,6 +80,9 @@ public:
     /// 人工复核页。
     ReviewPage* reviewPage() const { return reviewPage_; }
 
+    /// 切主题后重画工具栏图标（图标颜色是构建期烘进 QPixmap 的）。
+    void refreshToolbarIcons();
+
     /// 当前所在页的下标（对应 kPage* 常量）。
     int currentPageIndex() const;
 
@@ -137,10 +140,18 @@ private slots:
     /// 导航切页。刷新动作放在这里而不是各页自己 —— 页签切换是唯一的触发点。
     void onPageChanged(int index);
 
+    /// 打开「设置」页（顶部菜单栏入口；左侧导航没有这一项）。
+    void openSettings();
+
+    /// 打开「日志」页（帮助菜单入口；左侧导航没有这一项）。
+    void openLogs();
+
     void showAbout();
     void importImages();
 
 private:
+    /// 某一页在左侧导航里的行号；不在导航里（设置 / 日志）返回 -1。
+    int navRowFor(int page) const;
     /// 收集工具栏 + 菜单的动作、从 QSettings 套用用户改过的快捷键。
     ///
     /// ⚠️ 必须在**所有页面建好之后**调 —— 工具栏动作这时才存在。
@@ -177,6 +188,10 @@ private:
     /// 本次进入人工复核是否带着指定影像（由 gotoReviewImage 置位）。
     /// 见 MainWindow::onPageChanged 里的说明。
     bool reviewImageRequested_ = false;
+    /// 上一次所在的页（用于「离开人工复核前提示未确认改动」）。
+    int lastPageIndex_ = -1;
+    /// 正在把导航切回复核页（挡住 onPageChanged 重入）。
+    bool revertingPage_ = false;
     ShortcutManager* shortcuts_ = nullptr;
     HistoryPage* historyPage_ = nullptr;
     LogsPage* logsPage_ = nullptr;

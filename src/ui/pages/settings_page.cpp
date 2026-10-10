@@ -1,10 +1,12 @@
 #include "ui/pages/settings_page.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
+#include <QEvent>
 #include <QMap>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -27,6 +29,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSpinBox>
+#include <QStackedWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QUrl>
@@ -35,6 +39,7 @@
 #include "app/config.h"
 #include "app/logging.h"
 #include "app/paths.h"
+#include "app/ui_settings.h"
 #include "core/infer.h"
 #include "core/rules.h"
 #include "db/database.h"
@@ -77,15 +82,48 @@ SettingsPage::SettingsPage(MainWindow* mainWindow)
 
 void SettingsPage::buildUi() {
     auto* outer = new QVBoxLayout(this);
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    auto* content = new QWidget(scroll);
-    auto* layout = new QVBoxLayout(content);
-    scroll->setWidget(content);
-    outer->addWidget(scroll);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    // 顶部：子模块切换按钮行（点击切换，不再把六组纵向铺开）。
+    auto* navBar = new QWidget(this);
+    auto* navLayout = new QHBoxLayout(navBar);
+    navLayout->setContentsMargins(12, 10, 12, 6);
+    navLayout->setSpacing(6);
+    outer->addWidget(navBar);
+
+    stack_ = new QStackedWidget(this);
+    outer->addWidget(stack_, 1);
+
+    /// 建一个子模块：顶部加一个互斥按钮，内容放进「可滚动的子页面」。
+    ///
+    /// ⚠️ 内容用 QScrollArea 包住 —— 「快捷键」「评定配置与判据」这类页面
+    ///    在小屏上会超出高度，纵向铺开时可以整页滚，切页之后必须各自能滚。
+    const auto addPage = [this, navBar, navLayout](const QString& title, QWidget* content) {
+        auto* button = new QPushButton(title, navBar);
+        button->setCheckable(true);
+        // 同一父控件下的可勾选按钮互斥，效果等同单选按钮组。
+        button->setAutoExclusive(true);
+        navLayout->addWidget(button);
+
+        auto* scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        auto* page = new QWidget(scroll);
+        auto* pageLayout = new QVBoxLayout(page);
+        pageLayout->setContentsMargins(12, 12, 12, 12);
+        pageLayout->addWidget(content);
+        pageLayout->addStretch(1);
+        scroll->setWidget(page);
+
+        stack_->addWidget(scroll);
+        const int index = stack_->count() - 1;
+        connect(button, &QPushButton::clicked, this,
+                [this, index] { stack_->setCurrentIndex(index); });
+        return button;
+    };
 
     // ---- 运行参数 ----
-    auto* runtimeBox = new QGroupBox(QStringLiteral("运行参数"), content);
+    auto* runtimeBox = new QGroupBox(QStringLiteral("运行参数"), this);
     auto* runtimeForm = new QFormLayout(runtimeBox);
     editOperator_ = new QLineEdit(runtimeBox);
     runtimeForm->addRow(QStringLiteral("默认操作人"), editOperator_);
@@ -114,10 +152,38 @@ void SettingsPage::buildUi() {
     auto* saveButton = new QPushButton(QStringLiteral("保存"), runtimeBox);
     connect(saveButton, &QPushButton::clicked, this, &SettingsPage::onSaveRuntime);
     runtimeForm->addRow(QString(), saveButton);
-    layout->addWidget(runtimeBox);
+    auto* firstButton = addPage(QStringLiteral("运行参数"), runtimeBox);
+
+    // ---- 界面 ----
+    auto* interfaceBox = new QGroupBox(QStringLiteral("界面"), this);
+    auto* interfaceForm = new QFormLayout(interfaceBox);
+    interfaceForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+    // 界面主题：深色 / 浅色（画布始终纯黑，便于读片）。
+    comboTheme_ = new QComboBox(interfaceBox);
+    comboTheme_->addItem(QStringLiteral("深色（黑底）"), true);
+    comboTheme_->addItem(QStringLiteral("浅色（白底）"), false);
+    comboTheme_->setToolTip(QStringLiteral(
+        "切换界面配色。图像画布始终为纯黑底 —— 暗环境读片不受影响。"));
+    interfaceForm->addRow(QStringLiteral("界面主题"), comboTheme_);
+    connect(comboTheme_, &QComboBox::currentIndexChanged, this,
+            &SettingsPage::onThemeChanged);
+
+    // 复核界面的滚轮缩放步长。
+    spinZoomStep_ = new QSpinBox(interfaceBox);
+    spinZoomStep_->setRange(5, 100);
+    spinZoomStep_->setSingleStep(5);
+    spinZoomStep_->setSuffix(QStringLiteral(" %"));
+    spinZoomStep_->setValue(UiSettings::zoomStepPercent());
+    spinZoomStep_->setToolTip(
+        QStringLiteral("人工复核里鼠标滚轮每一格的缩放幅度（重启前即时生效）"));
+    interfaceForm->addRow(QStringLiteral("缩放步长"), spinZoomStep_);
+    connect(spinZoomStep_, &QSpinBox::valueChanged, this, &SettingsPage::onZoomStepChanged);
+
+    addPage(QStringLiteral("界面"), interfaceBox);
 
     // ---- 模型管理 ----
-    auto* modelBox = new QGroupBox(QStringLiteral("模型管理"), content);
+    auto* modelBox = new QGroupBox(QStringLiteral("模型管理"), this);
     auto* modelLayout = new QVBoxLayout(modelBox);
     tableModels_ = new QTableWidget(0, 5, modelBox);
     tableModels_->setHorizontalHeaderLabels({QStringLiteral("模型名"), QStringLiteral("版本"),
@@ -144,10 +210,10 @@ void SettingsPage::buildUi() {
     modelButtons->addWidget(deleteButton);
     modelButtons->addStretch(1);
     modelLayout->addLayout(modelButtons);
-    layout->addWidget(modelBox);
+    addPage(QStringLiteral("模型管理"), modelBox);
 
     // ---- 缺陷类别 ----
-    auto* classBox = new QGroupBox(QStringLiteral("缺陷类别"), content);
+    auto* classBox = new QGroupBox(QStringLiteral("缺陷类别"), this);
     auto* classLayout = new QVBoxLayout(classBox);
     tableDefectClasses_ = new QTableWidget(0, 4, classBox);
     tableDefectClasses_->setHorizontalHeaderLabels({QStringLiteral("名称（不可改）"),
@@ -160,10 +226,10 @@ void SettingsPage::buildUi() {
     auto* classButton = new QPushButton(QStringLiteral("编辑选中类别"), classBox);
     connect(classButton, &QPushButton::clicked, this, &SettingsPage::onEditDefectClass);
     classLayout->addWidget(classButton);
-    layout->addWidget(classBox);
+    addPage(QStringLiteral("缺陷类别"), classBox);
 
     // ---- 评定配置与判据 ----
-    auto* ruleBox = new QGroupBox(QStringLiteral("评定配置与判据"), content);
+    auto* ruleBox = new QGroupBox(QStringLiteral("评定配置与判据"), this);
     auto* ruleLayout = new QVBoxLayout(ruleBox);
     auto* settingRow = new QHBoxLayout();
     settingRow->addWidget(new QLabel(QStringLiteral("评定配置"), ruleBox));
@@ -195,10 +261,10 @@ void SettingsPage::buildUi() {
     ruleButtons->addWidget(delRule);
     ruleButtons->addStretch(1);
     ruleLayout->addLayout(ruleButtons);
-    layout->addWidget(ruleBox);
+    addPage(QStringLiteral("评定判据"), ruleBox);
 
     // ---- 快捷键 ----
-    auto* shortcutBox = new QGroupBox(QStringLiteral("快捷键"), content);
+    auto* shortcutBox = new QGroupBox(QStringLiteral("快捷键"), this);
     auto* shortcutLayout = new QVBoxLayout(shortcutBox);
     auto* shortcutHint = new QLabel(
         QStringLiteral("点一下「快捷键」列里的输入框，然后直接按要用的组合键即可录制；\n"
@@ -210,8 +276,10 @@ void SettingsPage::buildUi() {
 
     tableShortcuts_ = new QTableWidget(0, 2, shortcutBox);
     tableShortcuts_->setHorizontalHeaderLabels({QStringLiteral("功能"), QStringLiteral("快捷键")});
-    tableShortcuts_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    tableShortcuts_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    // ⚠️ 两列都设成 Interactive（可拖动）。真正的宽度由
+    //    fitColumnsToContent() 按「内容 + 填满」自适应分配（见 reloadShortcuts）。
+    tableShortcuts_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    tableShortcuts_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     tableShortcuts_->verticalHeader()->setVisible(false);
     tableShortcuts_->setMinimumHeight(260);
     shortcutLayout->addWidget(tableShortcuts_);
@@ -226,30 +294,65 @@ void SettingsPage::buildUi() {
     shortcutButtons->addWidget(resetShortcuts);
     shortcutButtons->addStretch(1);
     shortcutLayout->addLayout(shortcutButtons);
-    layout->addWidget(shortcutBox);
+    addPage(QStringLiteral("快捷键"), shortcutBox);
 
     // ---- 数据 ----
-    auto* dataBox = new QGroupBox(QStringLiteral("数据"), content);
+    auto* dataBox = new QGroupBox(QStringLiteral("数据"), this);
     auto* dataLayout = new QVBoxLayout(dataBox);
     labelStats_ = new QLabel(dataBox);
     labelStats_->setTextInteractionFlags(Qt::TextInteractionFlag::TextSelectableByMouse);
     dataLayout->addWidget(labelStats_);
+    auto* dataButtons = new QHBoxLayout;
     auto* openData = new QPushButton(QStringLiteral("打开数据目录"), dataBox);
     connect(openData, &QPushButton::clicked, this, &SettingsPage::onOpenDataDir);
-    dataLayout->addWidget(openData);
-    layout->addWidget(dataBox);
+    auto* changeData = new QPushButton(QStringLiteral("更改数据目录…"), dataBox);
+    changeData->setToolTip(QStringLiteral(
+        "更改数据存放位置，并把现有数据一起移动过去。\n"
+        "库里存的是相对路径，所以数据库记录不受影响；移动后需重启程序。"));
+    connect(changeData, &QPushButton::clicked, this, &SettingsPage::onChangeDataDir);
+    dataButtons->addWidget(openData);
+    dataButtons->addWidget(changeData);
+    dataButtons->addStretch(1);
+    dataLayout->addLayout(dataButtons);
+    addPage(QStringLiteral("数据"), dataBox);
 
-    layout->addStretch(1);
+    // 默认停在第一页。
+    if (firstButton != nullptr) firstButton->setChecked(true);
+    stack_->setCurrentIndex(0);
+
+    // 四张表列宽自适应：viewport 尺寸/可见性变化时重跑「内容为主 + 填满剩余」。
+    autoFitTables_ = {tableModels_, tableDefectClasses_, tableRules_, tableShortcuts_};
+    for (QTableWidget* table : autoFitTables_) {
+        if (table == nullptr) continue;
+        table->viewport()->installEventFilter(this);
+    }
 }
 
 void SettingsPage::reload() {
     reloadRuntime();
+    reloadInterface();
     reloadShortcuts();
     reloadModels();
     reloadDefectClasses();
     reloadEvaluationSettings();
     reloadRules();
     reloadDataStats();
+}
+
+bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
+    // 表格尺寸 / 可见性变化时重跑自适应列宽。
+    // ⚠️ 只在 Resize / Show 上做：列分隔线拖动改的是 section 宽度、不是
+    //    widget 尺寸，不会触发 resize —— 用户手动拖的结果因此不会被立刻冲掉
+    //    （下一次窗口尺寸变化或 reload 时才按内容重排）。
+    if (event->type() == QEvent::Resize || event->type() == QEvent::Show) {
+        for (QTableWidget* table : autoFitTables_) {
+            if (table != nullptr && table->viewport() == watched) {
+                fitColumnsToContent(table, 60);
+                break;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 // ---- 运行参数 ----------------------------------------------------------
@@ -296,6 +399,44 @@ void SettingsPage::reloadRuntime() {
     if (settingsIndex >= 0) comboSettings_->setCurrentIndex(settingsIndex);
 }
 
+void SettingsPage::reloadInterface() {
+    if (comboTheme_ != nullptr) {
+        const QSignalBlocker blocker(comboTheme_);
+        const int themeIndex = comboTheme_->findData(UiSettings::darkTheme());
+        if (themeIndex >= 0) comboTheme_->setCurrentIndex(themeIndex);
+    }
+    if (spinZoomStep_ != nullptr) {
+        const QSignalBlocker blocker(spinZoomStep_);
+        spinZoomStep_->setValue(UiSettings::zoomStepPercent());
+    }
+}
+
+void SettingsPage::onZoomStepChanged(int percent) {
+    UiSettings::setZoomStepPercent(percent);
+    // 实时套到人工复核的画布上（不用重启）。
+    emit zoomStepChanged(percent);
+}
+
+void SettingsPage::onThemeChanged() {
+    if (comboTheme_ == nullptr) return;
+    const bool dark = comboTheme_->currentData().toBool();
+    if (dark == UiSettings::darkTheme()) return;
+    UiSettings::setDarkTheme(dark);
+
+    if (QApplication* app = qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        dr::Theme::apply(*app, dark);
+    }
+    // ⚠️ 图标颜色是构建期烘进 QPixmap 的，必须重画，否则深色线条图标
+    //    落在浅底上会糊成一片。
+    if (mw_ != nullptr) mw_->refreshToolbarIcons();
+    // 快捷键表里有直接用 Theme 颜色画的冲突高亮，重新渲染一遍。
+    reloadShortcuts();
+
+    Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
+                           QStringLiteral("界面主题改为 %1")
+                               .arg(dark ? QStringLiteral("深色") : QStringLiteral("浅色")));
+}
+
 void SettingsPage::onSaveRuntime() {
     db_->setSetting(QString::fromLatin1(kKeyOperator), editOperator_->text().trimmed());
     db_->setSetting(QString::fromLatin1(kKeyConfThreshold), spinConf_->value());
@@ -339,7 +480,7 @@ void SettingsPage::reloadModels() {
         tableModels_->setItem(row, 3, makeItem(QString::number(model.value(QStringLiteral("class_names")).toStringList().size())));
         tableModels_->setItem(row, 4, makeItem(active ? QStringLiteral("✓") : QString()));
     }
-    fitColumns(tableModels_, {2.0, 1.0, 2.6, 0.9, 0.7}, 60);
+    fitColumnsToContent(tableModels_, 60);
 }
 
 void SettingsPage::onImportModel() {
@@ -494,7 +635,7 @@ void SettingsPage::reloadDefectClasses() {
                                               ? QString::number(severity.toInt())
                                               : QStringLiteral("-")));
     }
-    fitColumns(tableDefectClasses_, {2.4, 1.2, 1.0, 1.0}, 60);
+    fitColumnsToContent(tableDefectClasses_, 60);
 }
 
 void SettingsPage::onEditDefectClass() {
@@ -610,7 +751,7 @@ void SettingsPage::reloadRules() {
                                                       ? QStringLiteral("是")
                                                       : QStringLiteral("否")));
     }
-    fitColumns(tableRules_, {1.6, 1.2, 0.8, 1.0, 0.8, 0.8}, 60);
+    fitColumnsToContent(tableRules_, 60);
 }
 
 void SettingsPage::onAddEvaluationSetting() {
@@ -795,15 +936,17 @@ void SettingsPage::reloadShortcuts() {
 
         // 保留键：只读文本，不给录制控件。
         auto* locked = new QTableWidgetItem(
-            tr("%1（保留，不可更改）")
+            QStringLiteral("%1（保留，不可更改）")
                 .arg(manager->current(id).toString(QKeySequence::NativeText)));
         locked->setFlags(locked->flags() & ~Qt::ItemIsEditable);
-        locked->setForeground(QColor(dr::Theme::Dark::kDisabled));
-        locked->setToolTip(tr("Esc / 空格 / 方向键等是系统的退路，不允许改动"));
+        locked->setForeground(dr::Theme::disabled());
+        locked->setToolTip(QStringLiteral("Esc / 空格 / 方向键等是系统的退路，不允许改动"));
         tableShortcuts_->setItem(row, 1, locked);
     }
 
     refreshShortcutConflicts();
+    // 行内容变了（控件宽度也随之变）→ 重新按内容 + 填满分配列宽。
+    fitColumnsToContent(tableShortcuts_, 60);
 }
 
 void SettingsPage::onResetShortcuts() {
@@ -835,7 +978,7 @@ int SettingsPage::refreshShortcutConflicts() {
     const QString normalStyle;
     const QString conflictStyle =
         QStringLiteral("QKeySequenceEdit { background-color: %1; }")
-            .arg(QString::fromLatin1(dr::Theme::Dark::kAccentHover));
+            .arg(dr::Theme::accentHover().name());
 
     for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
         QTableWidgetItem* nameItem = tableShortcuts_->item(row, 0);
@@ -843,21 +986,20 @@ int SettingsPage::refreshShortcutConflicts() {
         const QString id = nameItem->data(Qt::UserRole).toString();
         const bool conflicted = conflicts.contains(id);
 
-        nameItem->setBackground(conflicted ? QBrush(QColor(dr::Theme::Dark::kAccentHover))
-                                           : QBrush());
+        nameItem->setBackground(conflicted ? QBrush(dr::Theme::accentHover()) : QBrush());
         if (auto* editor = qobject_cast<QKeySequenceEdit*>(
                 tableShortcuts_->cellWidget(row, 1))) {
             editor->setStyleSheet(conflicted ? conflictStyle : normalStyle);
             editor->setToolTip(
                 conflicted
-                    ? tr("与「%1」冲突 —— 该键只会触发其中一个").arg(
+                    ? QStringLiteral("与「%1」冲突 —— 该键只会触发其中一个").arg(
                           conflicts.value(id).join(QStringLiteral("」「")))
                     : QString());
         }
     }
 
     if (conflicts.isEmpty()) {
-        labelShortcutStatus_->setText(tr("没有冲突。"));
+        labelShortcutStatus_->setText(QStringLiteral("没有冲突。"));
         labelShortcutStatus_->setStyleSheet(QString());
     } else {
         // ⚠️ 按**冲突组**去重，不是按 id。A 与 B 相撞时两边都会出现在
@@ -872,14 +1014,14 @@ int SettingsPage::refreshShortcutConflicts() {
             const QString key = members.join(QLatin1Char('\u0001'));
             if (reportedGroups.contains(key)) continue;
             reportedGroups.insert(key);
-            lines << tr("「%1」").arg(members.join(QStringLiteral("」「")));
+            lines << QStringLiteral("「%1」").arg(members.join(QStringLiteral("」「")));
         }
         labelShortcutStatus_->setText(
-            tr("有 %1 组快捷键冲突，冲突的按键只会触发其中一个：\n%2")
+            QStringLiteral("有 %1 组快捷键冲突，冲突的按键只会触发其中一个：\n%2")
                 .arg(lines.size())
                 .arg(lines.join(QStringLiteral("\n"))));
         labelShortcutStatus_->setStyleSheet(
-            QStringLiteral("color: %1;").arg(QString::fromLatin1(dr::Theme::Dark::kAccentHover)));
+            QStringLiteral("color: %1;").arg(dr::Theme::accentHover().name()));
     }
     return conflicts.size();
 }
@@ -916,6 +1058,78 @@ void SettingsPage::onOpenDataDir() {
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(mw_->paths().dataDir))) {
         QMessageBox::information(this, QStringLiteral("数据目录"),
                                  mw_->paths().dataDir);
+    }
+}
+
+void SettingsPage::onChangeDataDir() {
+    if (mw_ == nullptr) return;
+
+    const QString current = QDir(mw_->paths().dataDir).absolutePath();
+    const QString chosen = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择新的数据目录"), QDir::homePath(),
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (chosen.isEmpty()) return;
+    const QString target = QDir(chosen).absolutePath();
+
+    if (target == current) {
+        QMessageBox::information(this, QStringLiteral("未更改"),
+                                 QStringLiteral("选择的目录与当前数据目录相同。"));
+        return;
+    }
+    if (target.startsWith(current + QLatin1Char('/')) ||
+        current.startsWith(target + QLatin1Char('/'))) {
+        QMessageBox::warning(this, QStringLiteral("目录非法"),
+                             QStringLiteral("新旧数据目录不能互相包含，请换一个。"));
+        return;
+    }
+
+    // 目标必须为空 —— 搬迁是「移动」语义，不覆盖已有内容。
+    const QDir targetDir(target);
+    if (!targetDir.exists() && !QDir().mkpath(target)) {
+        QMessageBox::warning(this, QStringLiteral("目录不可用"),
+                             QStringLiteral("无法创建目录：%1").arg(target));
+        return;
+    }
+    if (!targetDir
+             .entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden |
+                            QDir::System)
+             .isEmpty()) {
+        QMessageBox::warning(
+            this, QStringLiteral("目标目录非空"),
+            QStringLiteral("请选择一个**空目录**（或先清空它）：\n%1").arg(target));
+        return;
+    }
+
+    if (QMessageBox::question(
+            this, QStringLiteral("更改数据目录"),
+            QStringLiteral("将把现有数据从\n%1\n移动到\n%2\n\n"
+                           "移动后需要**重启程序**。数据库中的记录不受影响。\n\n"
+                           "是否继续？")
+                .arg(current, target)) != QMessageBox::Yes) {
+        return;
+    }
+
+    // ⚠️ 先把 WAL 落盘：否则「只搬 .db、不搬 -wal」会丢最近的写入。
+    if (db_ != nullptr) db_->execute(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE);"));
+
+    const QString error = AppPaths::moveDataDirectory(current, target);
+    if (!error.isEmpty()) {
+        QMessageBox::critical(this, QStringLiteral("移动失败"), error);
+        return;
+    }
+    AppPaths::setConfiguredDataDir(target);
+
+    Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
+                           QStringLiteral("数据目录改为 %1（原 %2）").arg(target, current));
+    QMessageBox::information(
+        this, QStringLiteral("更改数据目录"),
+        QStringLiteral("数据已移动到：\n%1\n\n请重启程序，新的数据目录才会生效。")
+            .arg(target));
+    // ⚠️ 本进程的 paths 仍指向旧目录（内容已搬空），别在这里重新统计 ——
+    //    那会显示「旧目录 + 0 占用」，反而误导。直接说明待重启生效。
+    if (labelStats_ != nullptr) {
+        labelStats_->setText(QStringLiteral("数据目录已更改为：%1\n（重启程序后生效）")
+                                 .arg(target));
     }
 }
 

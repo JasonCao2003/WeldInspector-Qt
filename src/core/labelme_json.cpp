@@ -18,19 +18,45 @@ double roundTo(double value, int digits) {
     return std::round(value * factor) / factor;
 }
 
-/// 只在非空时写入 flags —— 与 Python 版的 `if x is not None` 口径一致，
-/// 避免导出出一堆 null 字段。
-void putIfPresent(QJsonObject& flags, const char* key, const QVariant& value) {
-    if (!value.isValid() || value.isNull()) return;
-    const QString name = QString::fromLatin1(key);
+/// 每个 shape 上承载「非布尔元数据」的扩展键。labelme 忽略未知键，我们
+/// 自己的 `readLabelme` 把它并回 `flags`。
+constexpr const char* kWeldMetaKey = "weld";
+
+/// 这个键在业务上就是个布尔开关（其余一律当元数据）。
+bool isBooleanFlagKey(const QString& key) {
+    return key == QLatin1String("is_over_limit");
+}
+
+/// 把一条字段分别写进 `flags`（仅布尔）与 `weld`（其余）。
+///
+/// ⚠️ labelme 对 `flags` 的类型要求是 `str -> bool`，写进字符串 / 数字
+///    会让它拒绝加载整份文件：`flags must be dict of str to bool`。
+///    所以**只有**真布尔与已知的布尔开关进 flags，其余全部挪进 weld。
+void putField(QJsonObject& flags, QJsonObject& weld, const QString& key,
+              const QVariant& value) {
+    if (!value.isValid() || value.isNull() || key.isEmpty()) return;
+    if (isBooleanFlagKey(key)) {
+        flags.insert(key, value.toBool());
+        return;
+    }
     if (value.typeId() == qMetaTypeId<double>() || value.typeId() == qMetaTypeId<float>())
-        flags.insert(name, value.toDouble());
+        weld.insert(key, value.toDouble());
     else if (value.typeId() == qMetaTypeId<int>() || value.typeId() == qMetaTypeId<qint64>())
-        flags.insert(name, value.toInt());
+        weld.insert(key, value.toInt());
     else if (value.typeId() == qMetaTypeId<bool>())
-        flags.insert(name, value.toBool());
+        flags.insert(key, value.toBool());
     else
-        flags.insert(name, value.toString());
+        weld.insert(key, value.toString());
+}
+
+/// 读 shape 时把 `weld` 扩展对象并回 `flags`（读侧的回填）。
+QVariantMap mergedFlags(const QJsonObject& shape) {
+    QVariantMap flags = shape.value(QStringLiteral("flags")).toObject().toVariantMap();
+    const QJsonObject weld = shape.value(QString::fromLatin1(kWeldMetaKey)).toObject();
+    for (auto it = weld.begin(); it != weld.end(); ++it) {
+        flags.insert(it.key(), it.value().toVariant());
+    }
+    return flags;
 }
 
 }  // namespace
@@ -44,15 +70,23 @@ QJsonObject buildLabelme(const QString& imagePath, int width, int height,
             continue;
 
         QJsonObject flags;
-        putIfPresent(flags, "confidence",
-                     roundTo(defect.value(QStringLiteral("confidence")).toDouble(), 4));
-        putIfPresent(flags, "severity_level", defect.value(QStringLiteral("severity_level")));
-        putIfPresent(flags, "is_over_limit", defect.value(QStringLiteral("is_over_limit")));
-        putIfPresent(flags, "source", defect.value(QStringLiteral("source")));
-        putIfPresent(flags, "length_mm", defect.value(QStringLiteral("length_mm")));
-        putIfPresent(flags, "area_mm2", defect.value(QStringLiteral("area_mm2")));
-        putIfPresent(flags, "result_id", defect.value(QStringLiteral("result_id")));
-        putIfPresent(flags, "comment", defect.value(QStringLiteral("comment")));
+        QJsonObject weld;
+        putField(flags, weld, QStringLiteral("confidence"),
+                 roundTo(defect.value(QStringLiteral("confidence")).toDouble(), 4));
+        putField(flags, weld, QStringLiteral("severity_level"),
+                 defect.value(QStringLiteral("severity_level")));
+        putField(flags, weld, QStringLiteral("is_over_limit"),
+                 defect.value(QStringLiteral("is_over_limit")));
+        putField(flags, weld, QStringLiteral("source"),
+                 defect.value(QStringLiteral("source")));
+        putField(flags, weld, QStringLiteral("length_mm"),
+                 defect.value(QStringLiteral("length_mm")));
+        putField(flags, weld, QStringLiteral("area_mm2"),
+                 defect.value(QStringLiteral("area_mm2")));
+        putField(flags, weld, QStringLiteral("result_id"),
+                 defect.value(QStringLiteral("result_id")));
+        putField(flags, weld, QStringLiteral("comment"),
+                 defect.value(QStringLiteral("comment")));
 
         QJsonArray points;
         QJsonArray p1;
@@ -72,6 +106,8 @@ QJsonObject buildLabelme(const QString& imagePath, int width, int height,
         shape.insert(QStringLiteral("description"), QJsonValue());
         shape.insert(QStringLiteral("shape_type"), QLatin1String(kShapeRectangle));
         shape.insert(QStringLiteral("flags"), flags);
+        // 非布尔元数据放扩展对象；为空时不写，保持文件干净。
+        if (!weld.isEmpty()) shape.insert(QString::fromLatin1(kWeldMetaKey), weld);
         shapes.append(shape);
     }
 
@@ -141,7 +177,7 @@ QVector<LabelmeShape> readLabelme(const QString& path) {
         entry.yMin = yMin;
         entry.xMax = xMax;
         entry.yMax = yMax;
-        entry.flags = shape.value(QStringLiteral("flags")).toObject().toVariantMap();
+        entry.flags = mergedFlags(shape);
         entry.shapeType = shape.value(QStringLiteral("shape_type"))
                               .toString(QString::fromLatin1(kShapeRectangle));
         entry.index = index;

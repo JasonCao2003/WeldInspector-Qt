@@ -216,6 +216,13 @@ QString statusLabel(const QString& status) { return lookupLabel(kStatusLabels, s
 QString changeLabel(const QString& changeType) { return lookupLabel(kChangeLabels, changeType); }
 QString regionLabel(const QString& regionType) { return lookupLabel(kRegionLabels, regionType); }
 
+QString sourceLabel(const QString& source) {
+    if (source == QLatin1String(SOURCE_MANUAL)) return QStringLiteral("人工");
+    if (source == QLatin1String(SOURCE_REVIEW)) return QStringLiteral("复核");
+    if (source == QLatin1String(SOURCE_AI)) return QStringLiteral("AI");
+    return source;  ///< 认不出的原样显示，别吞掉
+}
+
 QString datetimeNowCompact() {
     // Python: datetime.now().strftime("%Y%m%d%H%M%S%f")[:16]
     // 即 yyyyMMddHHmmss + 毫秒的前两位（微秒的两位）。
@@ -872,6 +879,14 @@ void Repository::modifyDefect(qint64 defectId, const QString& className,
             sets.insert(QStringLiteral("height_mm"), varOf(metrics.heightMm));
             sets.insert(QStringLiteral("area_mm2"), varOf(metrics.areaMm2));
             sets.insert(QStringLiteral("length_mm"), varOf(metrics.lengthMm));
+            // ⚠️ 复核员改了位置 → 来源标记为 REVIEW（人工已介入）。
+            //    只有**改位置**触发；改类别 / 等级 / 备注不算（那是别的维度）。
+            //    已经是 REVIEW 的不重复写。
+            if (current.value(QStringLiteral("source")).toString() !=
+                QLatin1String(SOURCE_REVIEW)) {
+                sets.insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_REVIEW));
+                after.insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_REVIEW));
+            }
             after.insert(QStringLiteral("box"),
                          QVariantList{box->xMin, box->yMin, box->xMax, box->yMax});
             changeTypes << QString::fromLatin1(CHANGE_BOUND);

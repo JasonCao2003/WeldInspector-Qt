@@ -102,9 +102,9 @@ Densitometer::Statistics Densitometer::measureRegion(const ImageData& image,
 
 QString Densitometer::describe(const Statistics& statistics) {
     if (statistics.count == 0) {
-        return QCoreApplication::translate("dr", "黑度：无有效读数");
+        return QStringLiteral("黑度：无有效读数");
     }
-    return QCoreApplication::translate("dr", "黑度 均值 %1 最大 %2 最小 %3 标准差 %4（%5 像素）")
+    return QStringLiteral("黑度 均值 %1 最大 %2 最小 %3 标准差 %4（%5 像素）")
         .arg(QString::number(statistics.mean, 'f', 2),
              QString::number(statistics.maximum, 'f', 2),
              QString::number(statistics.minimum, 'f', 2),

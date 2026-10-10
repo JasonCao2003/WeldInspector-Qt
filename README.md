@@ -11,7 +11,7 @@ C++17 / Qt 6 Widgets 桌面应用：**ONNX 缺陷检测 + 人工复核 + 评定�
 | 本文件 | 上手、构建、验证、目录与约束 |
 | [`待完善清单.md`](待完善清单.md) | **未做的事**、已知限制、下一步优先级 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 每一项改动的原因与踩过的坑 |
-| [`工业DR评片软件_C++Qt6_开发Prompt.md`](工业DR评片软件_C++Qt6_开发Prompt.md) | 原始需求（部分条目已按实际使用裁剪，差异记在 CHANGELOG） |
+| [`工业DR评片软件_C++Qt6_开发Prompt.md`](docs/工业DR评片软件_C++Qt6_开发Prompt.md) | 原始需求（部分条目已按实际使用裁剪，差异记在 CHANGELOG） |
 
 ---
 
@@ -46,8 +46,8 @@ ctest --test-dir build --output-on-failure
 | `dr_core` | LUT / 几何换算 / 黑度 / 影像统计 |
 | `dr_gui` | 主题、画布坐标换算、叠加框对齐、16bit 抬升、**框的拖动与缩放**、**像素间距拉线标定**、**13 个工具栏图标** |
 | `review_document` | **评定文档 save→load 逐字段相等**、容错加载、仍是合法 labelme |
-| `review_page` | 工具栏在布局里且可见、**两栏顺序**、**英文界面真的渲染出英文**、**导航语义**、**导出只有一个入口** |
-| `tools` | 工具分发、导出器（LUT / 16bit / 回读闭环）、**快捷键自定义**、**多语言** |
+| `review_page` | 工具栏在布局里且可见、**两栏顺序**、**导航语义**、**导出只有一个入口** |
+| `tools` | 工具分发、导出器（LUT / 16bit / 回读闭环）、**快捷键自定义** |
 | `encoding` | 拦住 `QString::fromLatin1(<含中文>)` 造成的界面乱码 |
 | `smoke` | 端到端；「人工复核叠加框 ↔ DB 缺陷 1:1」「预览图不得缩放」两条不变量 |
 
@@ -86,7 +86,7 @@ scripts/build-windows.ps1
 
 ```
 src/
-├─ app/          配置、日志、路径、界面语言、界面偏好
+├─ app/          配置、日志、路径、界面偏好
 ├─ core/         与 UI 无关的纯逻辑（推理、判据、labelme JSON、评定文档）
 ├─ db/           SQLite：schema、Repository、种子数据
 ├─ dr/           ★ DR 评片子系统（见第七节）
@@ -96,8 +96,8 @@ src/
 │   └─ ui/       Theme / IconFactory / ImageCanvas / PropertyPanel / ToolBarBuilder / 对话框
 ├─ resources/    schema.sql
 └─ ui/           主窗口、页面、复核面板、快捷键注册表
-tests/           8 个 ctest 目标
-translations/    简体（源语言）/ 繁体 / 英文
+tests/           9 个 ctest 目标
+docs/            原始需求 / 开发 Prompt 等参考文档
 ```
 
 ---
@@ -108,7 +108,6 @@ translations/    简体（源语言）/ 繁体 / 英文
 |---|---|---|
 | GDCM | 代码里有 2.x / 3.x 两套分支 | 只在一侧编译通过 |
 | Qt | 6.5+；本机实测 6.11 | `QImage::Format_Grayscale16` 等新 API |
-| 语言工具 | `lrelease` 版本必须与 Qt **一致** | 5.x 的工具编 6.x 的 .ts 会静默产出读不出来的 .qm |
 | 编码 | 全 UTF-8 | `tst_encoding` 会红 |
 
 ---
@@ -208,24 +207,11 @@ src/dr/                       不得依赖 Repository（DB 逻辑全在 src/ui/r
 
 三条都在 CI 里靠 grep 守着。加文件前先想清楚它属于哪一层。
 
-### 7.7 多语言
+### 7.7 界面语言
 
-源语言是**中文**（文案直接写在 `tr(...)` 里），只有繁体与英文需要翻译文件：
-
-```bash
-cmake -S . -B build && cmake --build build        # 自动把 translations/*.ts 编成 .qm
-cmake --build build --target translations         # 改了文案后重新提取 .ts
-```
-
-在「人工复核 → 设置」页签里切换，**重启后生效**（Qt 的运行时翻译要求每个控件
-补一套 `retranslateUi()`，收益只是少点一次重启）。
-
-⚠️ 需要 `lrelease`（多数发行版在 `qt6-tools` 包里）。找不到时构建会打印一行
-提示并**照常成功**，只是界面保持中文。可用
-`-DWELD_LRELEASE_EXECUTABLE=/path/to/lrelease` 显式指定。
-
-> 管理页（模型 / 规则 / 历史 / 日志）仍是中文 —— 它们的文案还大量使用
-> `QStringLiteral`，见待完善清单。
+界面**仅中文**。早先做过一版多语言（`tr()` + `.ts/.qm` + 设置页语言下拉），
+已整体移除：工业单机场景用不到，维护翻译反而是负担。文案直接写成中文
+（`QStringLiteral` / 裸字面量），没有翻译文件、也没有切换入口。
 
 ### 7.8 快捷键
 
@@ -234,7 +220,7 @@ cmake --build build --target translations         # 改了文案后重新提取 
 只是其中一个永远不触发。
 
 自定义值存在 `QSettings` 的 `shortcuts/<动作 id>` 下；id 是稳定的 ASCII
-（`QAction::objectName`），**不是**界面文字，所以切语言不会让设置失效。
+（`QAction::objectName`），**不是**界面文字，所以改文案不会让设置失效。
 
 ### 7.9 强制约定（踩过坑的）
 
@@ -242,6 +228,6 @@ cmake --build build --target translations         # 改了文案后重新提取 
 |---|---|
 | 缺陷的**增删改一律走 `Repository`** | 只有它会往 `defect_change_log` 追加审计记录（该表有触发器只允许 INSERT） |
 | 几何数据一律存**原始图像坐标** | DB / JSON 里存视图坐标，翻转或旋转一次就全对不上 |
-| 枚举值落库用**稳定值**，界面显示用译文 | 用译文落库会让历史数据分成两套（见 `DefectPanel::gradeDisplayName`） |
+| 枚举值落库用**稳定值**，界面单独映射显示名 | 直接拿显示文案落库，改一次文案历史数据就分成两套（见 `DefectPanel::gradeDisplayName`） |
 | 预览图**绝不缩放** | 必须与原图像素尺寸一致，否则叠加框整体错位 |
 | 提示语**不写死方位** | 布局调整后「请从左栏…」会变成误导 |

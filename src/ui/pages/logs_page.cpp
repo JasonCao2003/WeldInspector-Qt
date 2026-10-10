@@ -117,8 +117,10 @@ void LogsPage::buildUi() {
     spinLimit_ = new QSpinBox(this);
     spinLimit_->setRange(50, 20000);
     spinLimit_->setSingleStep(200);
-    spinLimit_->setValue(1000);
+    spinLimit_->setValue(kLogMaxEntries);  ///< 每个文件只留这么多，默认就取满
     spinLimit_->setSuffix(QStringLiteral(" 行"));
+    spinLimit_->setToolTip(QStringLiteral("每个日志文件最多保留 %1 条，超出只显示最近的")
+                               .arg(kLogMaxEntries));
     connect(spinLimit_, &QSpinBox::valueChanged, this, &LogsPage::reload);
     bar->addWidget(spinLimit_);
 
@@ -169,7 +171,9 @@ void LogsPage::buildUi() {
 
     root->addWidget(new QLabel(
         QStringLiteral("<span style='color:#909399'>检测日志每张图一条摘要；错误日志只收 ERROR "
-                       "及以上，带 traceback。两者都按天切分，只保留最近 %1 天。</span>")
+                       "及以上，带 traceback。每个日志文件最多保留最近 %1 条记录，"
+                       "按天切分最多保留 %2 天。</span>")
+            .arg(kLogMaxEntries)
             .arg(kLogBackupDays),
         this));
 }

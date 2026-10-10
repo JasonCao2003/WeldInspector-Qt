@@ -71,6 +71,12 @@ QString exportFormatSuffix(ExportFormat format) {
     return QString::fromLatin1(entryOf(format).suffix);
 }
 
+QString exportImageFileName(const QString& basePath, ExportFormat format) {
+    QString stem = QFileInfo(basePath).completeBaseName();
+    if (stem.isEmpty()) stem = QStringLiteral("review");
+    return QStringLiteral("%1.%2").arg(stem, exportFormatSuffix(format));
+}
+
 QString exportFormatWriterKey(ExportFormat format) {
     return QString::fromLatin1(entryOf(format).writerKey);
 }
@@ -79,7 +85,7 @@ QString exportFormatWriterKey(ExportFormat format) {
 
 QImage renderDisplayImage(const ImageData& image, const WindowLevelLut& lut,
                           const QVector<DefectOverlay>& overlays, bool burnOverlays,
-                          int selectedIndex) {
+                          int selectedIndex, bool burnText) {
     // ⚠️ 必须经 LUT。早先直接 `raw >> 8` 导出，出来的图与屏幕上看到的
     //    完全不同（丢掉全部窗宽窗位效果）—— 而用户是照着屏幕判读的，
     //    这等于交出一张与结论对不上的图。
@@ -115,7 +121,7 @@ QImage renderDisplayImage(const ImageData& image, const WindowLevelLut& lut,
         painter.drawRect(rect.adjusted(lineWidth / 2, lineWidth / 2, -lineWidth / 2,
                                        -lineWidth / 2));
 
-        if (overlay.label.isEmpty()) continue;
+        if (!burnText || overlay.label.isEmpty()) continue;
 
         // 标签画在框的上沿外侧；顶到图像上边界时改画到框内侧，
         // 否则一半标签会被裁掉（留痕图最常见的问题：缺陷框贴着图像上沿）。
@@ -171,7 +177,6 @@ ExportResult exportImageAndJson(const QString& basePath, const ExportOptions& op
         return result;
     }
 
-    const FormatEntry& entry = entryOf(options.format);
     QFileInfo info(basePath);
     // 补扩展名：用户在文件对话框里可能没写后缀。**先剥掉已有后缀**，
     // 否则选「PNG 图片」但文件名写成 a.jpg 时会得到 a.jpg.png。
@@ -179,8 +184,10 @@ ExportResult exportImageAndJson(const QString& basePath, const ExportOptions& op
     if (stem.isEmpty()) stem = QStringLiteral("review");
     const QString directory = info.absolutePath();
 
-    const QString imagePath = QDir(directory).filePath(
-        QStringLiteral("%1.%2").arg(stem, QString::fromLatin1(entry.suffix)));
+    // ⚠️ 与 exportImageFileName 同一套命名：JSON 的 imagePath 由调用方按
+    //    它写入，两处必须一致（否则 JSON 指向的图与实际写出的图对不上）。
+    const QString imagePath =
+        QDir(directory).filePath(exportImageFileName(basePath, options.format));
     const QString jsonPath = QDir(directory).filePath(
         QStringLiteral("%1.json").arg(stem));
 

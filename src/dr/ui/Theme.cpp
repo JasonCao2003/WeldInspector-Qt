@@ -6,6 +6,10 @@
 namespace weld::dr {
 namespace {
 
+/// 当前是否深色。由 apply() 维护 —— 自绘代码（QPalette / QSS 管不到的地方）
+/// 靠它挑颜色。
+bool g_dark = true;
+
 /// 填充 QSS 里的具名占位符。
 ///
 /// ⚠️ **不用 QString::arg 的多参数重载。** `%(name)s` 具名占位符在多参数
@@ -24,61 +28,65 @@ QString fillStyleSheet(QString sheet, const QHash<QString, QString>& colors) {
 /// 往 QPalette 的 ColorGroup 上批量铺色。
 ///
 /// ⚠️ 必须**所有** ColorGroup 都铺：QPalette::setColor 只改当前 group，
-/// 只设 Active 的话，禁用态/高亮态（Inactive）就会用系统默认的浅色，
-/// 于是「点一下按钮」整个控件闪成白色 —— 这是 Qt 主题定制最常见的坑。
+///    只设 Active 的话，禁用态/高亮态（Inactive）就会用系统默认的浅色，
+///    于是「点一下按钮」整个控件闪成白色 —— 这是 Qt 主题定制最常见的坑。
 void fillGroup(QPalette& palette, QPalette::ColorGroup group, const QPalette::ColorRole role,
                const QColor& color) {
     palette.setColor(group, role, color);
 }
 
-}  // namespace
-
-QPalette Theme::darkPalette() {
+/// 两套主题共用的调色板构造。参数一一对应颜色常量。
+QPalette buildPalette(const char* window, const char* panel, const char* text,
+                      const char* border, const char* accent, const char* accentText,
+                      const char* selection, const char* highlightedText,
+                      const char* disabled, const char* tooltipBg, const char* tooltipText) {
     QPalette palette;
 
-    const QColor window(Dark::kWindow);
-    const QColor panel(Dark::kPanel);
-    const QColor text(Dark::kText);
-    const QColor border(Dark::kBorder);
-    const QColor accent(Dark::kAccent);
-    const QColor accentText(Dark::kAccentText);
-    const QColor selection(Dark::kSelection);
-    const QColor disabled(Dark::kDisabled);
+    const QColor windowColor(window);
+    const QColor panelColor(panel);
+    const QColor textColor(text);
+    const QColor borderColor(border);
+    const QColor accentColor(accent);
+    const QColor accentTextColor(accentText);
+    const QColor selectionColor(selection);
+    const QColor highlightedTextColor(highlightedText);
+    const QColor disabledColor(disabled);
 
-    for (const QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive,
-                                             QPalette::Disabled}) {
-        fillGroup(palette, group, QPalette::Window, window);
-        fillGroup(palette, group, QPalette::WindowText, text);
-        fillGroup(palette, group, QPalette::Base, panel);
-        fillGroup(palette, group, QPalette::AlternateBase, window);
-        fillGroup(palette, group, QPalette::Text, text);
-        fillGroup(palette, group, QPalette::Button, panel);
-        fillGroup(palette, group, QPalette::ButtonText, text);
-        fillGroup(palette, group, QPalette::ToolTipBase, QColor(Dark::kTooltipBg));
-        fillGroup(palette, group, QPalette::ToolTipText, QColor(Dark::kTooltipText));
-        fillGroup(palette, group, QPalette::Highlight, selection);
-        fillGroup(palette, group, QPalette::HighlightedText, accentText);
-        fillGroup(palette, group, QPalette::Link, accent);
+    for (const QPalette::ColorGroup group :
+         {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+        fillGroup(palette, group, QPalette::Window, windowColor);
+        fillGroup(palette, group, QPalette::WindowText, textColor);
+        fillGroup(palette, group, QPalette::Base, panelColor);
+        fillGroup(palette, group, QPalette::AlternateBase, windowColor);
+        fillGroup(palette, group, QPalette::Text, textColor);
+        fillGroup(palette, group, QPalette::Button, panelColor);
+        fillGroup(palette, group, QPalette::ButtonText, textColor);
+        fillGroup(palette, group, QPalette::ToolTipBase, QColor(tooltipBg));
+        fillGroup(palette, group, QPalette::ToolTipText, QColor(tooltipText));
+        fillGroup(palette, group, QPalette::Highlight, selectionColor);
+        fillGroup(palette, group, QPalette::HighlightedText, highlightedTextColor);
+        fillGroup(palette, group, QPalette::Link, accentColor);
     }
 
-    // 禁用态单独压暗 —— 沿用上面铺好的 Disabled 组再覆盖两项即可。
-    fillGroup(palette, QPalette::Disabled, QPalette::Text, disabled);
-    fillGroup(palette, QPalette::Disabled, QPalette::ButtonText, disabled);
-    fillGroup(palette, QPalette::Disabled, QPalette::WindowText, disabled);
+    // 禁用态单独压暗 —— 沿用上面铺好的 Disabled 组再覆盖几项即可。
+    fillGroup(palette, QPalette::Disabled, QPalette::Text, disabledColor);
+    fillGroup(palette, QPalette::Disabled, QPalette::ButtonText, disabledColor);
+    fillGroup(palette, QPalette::Disabled, QPalette::WindowText, disabledColor);
     // 禁用控件的边框也要弱化，否则一排灰字配黑框看着像坏了。
-    palette.setColor(QPalette::Disabled, QPalette::Mid, border);
+    palette.setColor(QPalette::Disabled, QPalette::Mid, borderColor);
 
     return palette;
 }
 
-QString Theme::darkStyleSheet() {
-    const QString sheet = QStringLiteral(R"(
+/// 两套主题共用的 QSS 模板。
+QString rawStyleSheet() {
+    return QStringLiteral(R"(
 QWidget {
     background-color: %(window)s;
     color: %(text)s;
 }
 
-/* ---- 分组框：右侧属性面板的「评片信息」等都靠它分区 ---- */
+/* ---- 分组框 ---- */
 QGroupBox {
     border: 1px solid %(border)s;
     border-radius: 3px;
@@ -93,7 +101,7 @@ QGroupBox::title {
     color: %(accent)s;
 }
 
-/* ---- 工具栏：深色底 + 紧凑按钮 ---- */
+/* ---- 工具栏：紧凑按钮 ---- */
 QToolBar {
     background-color: %(panel)s;
     border: none;
@@ -248,12 +256,28 @@ QSplitter::handle { background-color: %(border)s; }
 QSplitter::handle:horizontal { width: 1px; }
 QSplitter::handle:vertical { height: 1px; }
 )");
+}
 
+}  // namespace
+
+QPalette Theme::darkPalette() {
+    return buildPalette(Dark::kWindow, Dark::kPanel, Dark::kText, Dark::kBorder, Dark::kAccent,
+                        Dark::kAccentText, Dark::kSelection, Dark::kAccentText, Dark::kDisabled,
+                        Dark::kTooltipBg, Dark::kTooltipText);
+}
+
+QPalette Theme::lightPalette() {
+    return buildPalette(Light::kWindow, Light::kPanel, Light::kText, Light::kBorder,
+                        Light::kAccent, Light::kAccentText, Light::kSelection, Light::kText,
+                        Light::kDisabled, Light::kTooltipBg, Light::kTooltipText);
+}
+
+QString Theme::darkStyleSheet() {
     // hover 用一个介于 panel 与 selection 之间的值：从既有常量派生，
     // 不另写一个字面量颜色（Prompt §七要求颜色集中在 Theme）。
     const QString hover = QColor(Dark::kPanel).lighter(118).name();
 
-    return fillStyleSheet(sheet, {
+    return fillStyleSheet(rawStyleSheet(), {
         {QStringLiteral("window"), QString::fromLatin1(Dark::kWindow)},
         {QStringLiteral("panel"), QString::fromLatin1(Dark::kPanel)},
         {QStringLiteral("text"), QString::fromLatin1(Dark::kText)},
@@ -267,12 +291,41 @@ QSplitter::handle:vertical { height: 1px; }
     });
 }
 
-void Theme::applyDark(QApplication& app) {
-    app.setPalette(darkPalette());
-    app.setStyleSheet(darkStyleSheet());
+QString Theme::lightStyleSheet() {
+    const QString hover = QColor(Light::kPanel).darker(108).name();
+
+    return fillStyleSheet(rawStyleSheet(), {
+        {QStringLiteral("window"), QString::fromLatin1(Light::kWindow)},
+        {QStringLiteral("panel"), QString::fromLatin1(Light::kPanel)},
+        {QStringLiteral("text"), QString::fromLatin1(Light::kText)},
+        {QStringLiteral("border"), QString::fromLatin1(Light::kBorder)},
+        {QStringLiteral("accent"), QString::fromLatin1(Light::kAccent)},
+        {QStringLiteral("accentHover"), QString::fromLatin1(Light::kAccentHover)},
+        {QStringLiteral("accentText"), QString::fromLatin1(Light::kAccentText)},
+        {QStringLiteral("selection"), QString::fromLatin1(Light::kSelection)},
+        {QStringLiteral("disabled"), QString::fromLatin1(Light::kDisabled)},
+        {QStringLiteral("hover"), hover},
+    });
 }
 
+void Theme::apply(QApplication& app, bool dark) {
+    g_dark = dark;
+    app.setPalette(dark ? darkPalette() : lightPalette());
+    app.setStyleSheet(dark ? darkStyleSheet() : lightStyleSheet());
+}
 
-void Theme::installDark(QApplication& app) { applyDark(app); }
+bool Theme::isDark() { return g_dark; }
+
+QColor Theme::accentHover() {
+    return QColor(g_dark ? Dark::kAccentHover : Light::kAccentHover);
+}
+
+QColor Theme::disabled() {
+    return QColor(g_dark ? Dark::kDisabled : Light::kDisabled);
+}
+
+QColor Theme::panel() {
+    return QColor(g_dark ? Dark::kPanel : Light::kPanel);
+}
 
 }  // namespace weld::dr

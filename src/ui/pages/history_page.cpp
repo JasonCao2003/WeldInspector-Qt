@@ -3,14 +3,19 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -19,9 +24,17 @@
 
 #include "app/logging.h"
 #include "app/paths.h"
+#include "core/labelme_json.h"
 #include "db/database.h"
 #include "db/repository.h"
+#include "dr/core/WindowLevelLut.h"
+#include "dr/io/ImageExporter.h"
+#include "dr/io/RawDecoder.h"
+#include "dr/model/DefectOverlay.h"
+#include "ui/export_options_dialog.h"
+#include "ui/infer_palette.h"
 #include "ui/main_window.h"
+#include "ui/review/DefectFields.h"
 #include "ui/table_utils.h"
 
 namespace weld {
@@ -54,6 +67,26 @@ QString csvField(const QString& value) {
     QString escaped = value;
     escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
     return QStringLiteral("\"%1\"").arg(escaped);
+}
+
+/// 表格某行的影像 ID。**从第 0 列的 UserRole 读**，不靠行序 ——
+/// 表格开着排序，行序与查询顺序不一致。
+qint64 imageIdAt(const QTableWidget* table, int row) {
+    if (table == nullptr || row < 0) return 0;
+    const QTableWidgetItem* item = table->item(row, 0);
+    return item != nullptr ? item->data(Qt::UserRole).toLongLong() : 0;
+}
+
+/// DB 缺陷行 → 画布叠加框（批量导出渲染用）。
+dr::DefectOverlay overlayFromRow(const QVariantMap& defect) {
+    const DefectBox box = defectBox(defect);
+    dr::DefectOverlay overlay;
+    overlay.cornerA = QPointF(box.xMin, box.yMin);
+    overlay.cornerB = QPointF(box.xMax, box.yMax);
+    overlay.label = defectClassName(defect);
+    overlay.color = QColor(colorForLabel(optIdField(defect, "class_id"), overlay.label));
+    overlay.overLimit = optBoolField(defect, "is_over_limit").value_or(false);
+    return overlay;
 }
 
 }  // namespace
@@ -106,7 +139,8 @@ void HistoryPage::buildUi() {
                                        QStringLiteral("缺陷数"), QStringLiteral("结论")});
     table_->verticalHeader()->setVisible(false);
     table_->setSelectionBehavior(QAbstractItemView::SelectionBehavior::SelectRows);
-    table_->setSelectionMode(QAbstractItemView::SelectionMode::SingleSelection);
+    // 多选：Ctrl / Cmd 点选、Shift 连选 —— 用于批量软删除 / 恢复。
+    table_->setSelectionMode(QAbstractItemView::SelectionMode::ExtendedSelection);
     table_->setEditTriggers(QAbstractItemView::EditTrigger::NoEditTriggers);
     table_->setSortingEnabled(true);
     connect(table_, &QTableWidget::cellDoubleClicked, this, &HistoryPage::onRowDoubleClicked);
@@ -116,61 +150,121 @@ void HistoryPage::buildUi() {
     labelSummary_->setStyleSheet(QStringLiteral("color:#606266;padding:4px;"));
     root->addWidget(labelSummary_);
 
+    // ---- 分页器 ----
+    auto* pagerRow = new QHBoxLayout();
+    pagerRow->addWidget(new QLabel(QStringLiteral("每页"), this));
+    comboPageSize_ = new QComboBox(this);
+    comboPageSize_->setObjectName(QStringLiteral("historyPageSize"));
+    for (int size : {10, 50, 100, 200, 500})
+        comboPageSize_->addItem(QString::number(size), size);
+    comboPageSize_->setCurrentIndex(2);  ///< 默认 100
+    connect(comboPageSize_, &QComboBox::currentIndexChanged, this,
+            &HistoryPage::onPageSizeChanged);
+    pagerRow->addWidget(comboPageSize_);
+    pagerRow->addStretch(1);
+
+    buttonFirst_ = new QPushButton(QStringLiteral("首页"), this);
+    buttonFirst_->setObjectName(QStringLiteral("historyFirst"));
+    buttonPrev_ = new QPushButton(QStringLiteral("上一页"), this);
+    buttonPrev_->setObjectName(QStringLiteral("historyPrev"));
+    labelPage_ = new QLabel(this);
+    labelPage_->setObjectName(QStringLiteral("historyPageLabel"));
+    labelPage_->setMinimumWidth(96);
+    labelPage_->setAlignment(Qt::AlignCenter);
+    buttonNext_ = new QPushButton(QStringLiteral("下一页"), this);
+    buttonNext_->setObjectName(QStringLiteral("historyNext"));
+    buttonLast_ = new QPushButton(QStringLiteral("末页"), this);
+    buttonLast_->setObjectName(QStringLiteral("historyLast"));
+    connect(buttonFirst_, &QPushButton::clicked, this, &HistoryPage::onFirstPage);
+    connect(buttonPrev_, &QPushButton::clicked, this, &HistoryPage::onPrevPage);
+    connect(buttonNext_, &QPushButton::clicked, this, &HistoryPage::onNextPage);
+    connect(buttonLast_, &QPushButton::clicked, this, &HistoryPage::onLastPage);
+    pagerRow->addWidget(buttonFirst_);
+    pagerRow->addWidget(buttonPrev_);
+    pagerRow->addWidget(labelPage_);
+    pagerRow->addWidget(buttonNext_);
+    pagerRow->addWidget(buttonLast_);
+    root->addLayout(pagerRow);
+
     // ---- 操作条 ----
     auto* actionRow = new QHBoxLayout();
     buttonReview_ = new QPushButton(QStringLiteral("人工复核"), this);
-    buttonDelete_ = new QPushButton(QStringLiteral("软删除"), this);
-    buttonRestore_ = new QPushButton(QStringLiteral("恢复"), this);
+    buttonDelete_ = new QPushButton(QStringLiteral("软删除选中"), this);
+    buttonDelete_->setToolTip(QStringLiteral("软删除选中的影像（Ctrl / Shift 可多选）；"
+                                             "缺陷一并标记删除，文件保留"));
+    buttonRestore_ = new QPushButton(QStringLiteral("恢复选中"), this);
+    buttonRestore_->setToolTip(QStringLiteral("恢复选中的已删除影像"));
+    auto* buttonExportBatch = new QPushButton(QStringLiteral("批量导出（图 + JSON）"), this);
+    buttonExportBatch->setToolTip(QStringLiteral(
+        "把选中（未选则当前筛选全部）影像导出为「图片 + 同名评定 JSON」到一个目录"));
     auto* buttonCsv = new QPushButton(QStringLiteral("导出 CSV"), this);
 
     connect(buttonReview_, &QPushButton::clicked, this, &HistoryPage::onGotoReview);
     connect(buttonDelete_, &QPushButton::clicked, this, &HistoryPage::onSoftDelete);
     connect(buttonRestore_, &QPushButton::clicked, this, &HistoryPage::onRestore);
+    connect(buttonExportBatch, &QPushButton::clicked, this, &HistoryPage::onExportBatch);
     connect(buttonCsv, &QPushButton::clicked, this, &HistoryPage::onExportCsv);
 
     actionRow->addWidget(buttonReview_);
     actionRow->addWidget(buttonDelete_);
     actionRow->addWidget(buttonRestore_);
     actionRow->addStretch(1);
+    actionRow->addWidget(buttonExportBatch);
     actionRow->addWidget(buttonCsv);
     root->addLayout(actionRow);
 
     refresh();
 }
 
-void HistoryPage::onStatusChanged(int /*index*/) { applyFilters(); }
+void HistoryPage::onStatusChanged(int /*index*/) {
+    page_ = 0;
+    applyFilters();
+}
 
-void HistoryPage::onIncludeToggled(bool /*checked*/) { applyFilters(); }
+void HistoryPage::onIncludeToggled(bool /*checked*/) {
+    page_ = 0;
+    applyFilters();
+}
 
-void HistoryPage::onQuery() { applyFilters(); }
+void HistoryPage::onQuery() {
+    page_ = 0;
+    applyFilters();
+}
 
 void HistoryPage::onReset() {
     comboStatus_->setCurrentIndex(0);
     editKeyword_->clear();
     checkIncludeDeleted_->setChecked(false);
+    page_ = 0;
     applyFilters();
 }
 
-void HistoryPage::refresh() { applyFilters(); }
+void HistoryPage::refresh() {
+    page_ = 0;
+    applyFilters();
+}
 
 void HistoryPage::applyFilters() {
     const QString status = comboStatus_->currentData().toString();
     const QString keyword = editKeyword_->text().trimmed();
     const bool includeDeleted = checkIncludeDeleted_->isChecked();
 
-    // 一次取够：历史任务没有分页控件，超过 2000 条时给出提示而不是静默截断。
+    // 分页：先数总数，再取当前页（limit/offset）。
+    totalCount_ = repo_->countImages(status, keyword, includeDeleted);
+    totalPages_ = std::max(1, (totalCount_ + pageSize_ - 1) / pageSize_);
+    if (page_ < 0) page_ = 0;
+    if (page_ >= totalPages_) page_ = totalPages_ - 1;
+    const int offset = page_ * pageSize_;
+
     const QVector<QVariantMap> images =
-        repo_->listImages(status, keyword, includeDeleted, 2000, 0);
+        repo_->listImages(status, keyword, includeDeleted, pageSize_, offset);
 
     table_->setSortingEnabled(false);  // 重填期间关排序，否则行会乱跳
     table_->setRowCount(images.size());
-    rowImageIds_.clear();
-    rowImageIds_.reserve(images.size());
 
     for (int row = 0; row < images.size(); ++row) {
         const QVariantMap& record = images.at(row);
         const qint64 imageId = record.value(QStringLiteral("image_id")).toLongLong();
-        rowImageIds_.append(imageId);
 
         const QString detectStatus = record.value(QStringLiteral("detect_status")).toString();
         auto makeItem = [](const QString& text, const QString& color = QString()) {
@@ -179,7 +273,11 @@ void HistoryPage::applyFilters() {
             return item;
         };
 
-        table_->setItem(row, 0, makeItem(QString::number(imageId)));
+        // ⚠️ image_id 存进第 0 列的 UserRole。表格开着排序，排序后行序与
+        //    查询顺序不再一致 —— 靠下标取 id 会取错行（旧代码就有这个坑）。
+        auto* idItem = makeItem(QString::number(imageId));
+        idItem->setData(Qt::UserRole, imageId);
+        table_->setItem(row, 0, idItem);
         table_->setItem(row, 1, makeItem(record.value(QStringLiteral("file_name")).toString()));
 
         // 状态带色：一眼能看出哪些失败了。
@@ -233,52 +331,138 @@ void HistoryPage::applyFilters() {
     fitColumns(table_, {0.7, 2.4, 0.9, 1.0, 1.0, 1.5, 0.8, 0.8}, 60);
     table_->setSortingEnabled(true);
 
-    labelSummary_->setText(QStringLiteral("共 %1 条（最多显示 2000 条）").arg(images.size()));
+    labelSummary_->setText(QStringLiteral("共 %1 条").arg(totalCount_));
+    updatePager();
+}
+
+void HistoryPage::updatePager() {
+    if (labelPage_ != nullptr) {
+        labelPage_->setText(QStringLiteral("第 %1 / %2 页").arg(page_ + 1).arg(totalPages_));
+    }
+    const bool canPrev = page_ > 0;
+    const bool canNext = page_ + 1 < totalPages_;
+    if (buttonFirst_ != nullptr) buttonFirst_->setEnabled(canPrev);
+    if (buttonPrev_ != nullptr) buttonPrev_->setEnabled(canPrev);
+    if (buttonNext_ != nullptr) buttonNext_->setEnabled(canNext);
+    if (buttonLast_ != nullptr) buttonLast_->setEnabled(canNext);
+}
+
+void HistoryPage::onFirstPage() {
+    if (page_ == 0) return;
+    page_ = 0;
+    applyFilters();
+}
+
+void HistoryPage::onPrevPage() {
+    if (page_ <= 0) return;
+    --page_;
+    applyFilters();
+}
+
+void HistoryPage::onNextPage() {
+    if (page_ + 1 >= totalPages_) return;
+    ++page_;
+    applyFilters();
+}
+
+void HistoryPage::onLastPage() {
+    if (page_ + 1 >= totalPages_) return;
+    page_ = totalPages_ - 1;
+    applyFilters();
+}
+
+void HistoryPage::onPageSizeChanged(int /*index*/) {
+    if (comboPageSize_ == nullptr) return;
+    pageSize_ = comboPageSize_->currentData().toInt();
+    if (pageSize_ <= 0) pageSize_ = 100;
+    page_ = 0;
+    applyFilters();
 }
 
 void HistoryPage::onRowDoubleClicked(int row, int /*column*/) {
-    if (row < 0 || row >= rowImageIds_.size()) return;
-    mw_->gotoReviewImage(rowImageIds_.at(row));
+    const qint64 imageId = imageIdAt(table_, row);
+    if (imageId > 0) mw_->gotoReviewImage(imageId);
+}
+
+QVector<qint64> HistoryPage::selectedImageIds() const {
+    QVector<qint64> ids;
+    if (table_ == nullptr) return ids;
+
+    QModelIndexList rows;
+    if (table_->selectionModel() != nullptr) {
+        rows = table_->selectionModel()->selectedRows();
+    }
+    if (rows.isEmpty()) {
+        const qint64 id = imageIdAt(table_, table_->currentRow());
+        if (id > 0) ids.append(id);
+        return ids;
+    }
+    for (const QModelIndex& index : rows) {
+        const qint64 id = imageIdAt(table_, index.row());
+        if (id > 0 && !ids.contains(id)) ids.append(id);
+    }
+    return ids;
 }
 
 void HistoryPage::onGotoReview() {
-    const int row = table_->currentRow();
-    if (row < 0 || row >= rowImageIds_.size()) {
+    const qint64 imageId = imageIdAt(table_, table_->currentRow());
+    if (imageId <= 0) {
         QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一条记录。"));
         return;
     }
-    mw_->gotoReviewImage(rowImageIds_.at(row));
+    mw_->gotoReviewImage(imageId);
 }
 
 void HistoryPage::onSoftDelete() {
-    const int row = table_->currentRow();
-    if (row < 0 || row >= rowImageIds_.size()) {
-        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一条记录。"));
+    const QVector<qint64> ids = selectedImageIds();
+    if (ids.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择记录。"));
         return;
     }
-    const qint64 imageId = rowImageIds_.at(row);
-    if (QMessageBox::question(this, QStringLiteral("确认软删除"),
-                              QStringLiteral("删除该影像？它名下的有效缺陷会一并标记为已删除，"
-                                             "文件仍保留在磁盘上。")) !=
+    const QString message =
+        ids.size() == 1
+            ? QStringLiteral("删除该影像？它名下的有效缺陷会一并标记为已删除，"
+                             "文件仍保留在磁盘上。")
+            : QStringLiteral("删除选中的 %1 条影像？它们名下的有效缺陷会一并标记为"
+                             "已删除，文件仍保留在磁盘上。")
+                  .arg(ids.size());
+    if (QMessageBox::question(this, QStringLiteral("确认软删除"), message) !=
         QMessageBox::StandardButton::Yes)
         return;
 
-    repo_->softDeleteImage(imageId);
+    int done = 0;
+    try {
+        for (qint64 imageId : ids) {
+            repo_->softDeleteImage(imageId);
+            ++done;
+        }
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, QStringLiteral("删除失败"),
+                             QString::fromUtf8(error.what()));
+    }
     Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
-                           QStringLiteral("软删除影像 image_id=%1").arg(imageId));
+                           QStringLiteral("软删除影像 %1 条").arg(done));
     applyFilters();
 }
 
 void HistoryPage::onRestore() {
-    const int row = table_->currentRow();
-    if (row < 0 || row >= rowImageIds_.size()) {
-        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一条记录。"));
+    const QVector<qint64> ids = selectedImageIds();
+    if (ids.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择记录。"));
         return;
     }
-    const qint64 imageId = rowImageIds_.at(row);
-    repo_->restoreImage(imageId);
+    int done = 0;
+    try {
+        for (qint64 imageId : ids) {
+            repo_->restoreImage(imageId);
+            ++done;
+        }
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, QStringLiteral("恢复失败"),
+                             QString::fromUtf8(error.what()));
+    }
     Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
-                           QStringLiteral("恢复影像 image_id=%1").arg(imageId));
+                           QStringLiteral("恢复影像 %1 条").arg(done));
     applyFilters();
 }
 
@@ -340,6 +524,126 @@ void HistoryPage::onExportCsv() {
 
     Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
                            QStringLiteral("导出 CSV %1 记录=%2").arg(path).arg(images.size()));
+}
+
+void HistoryPage::onExportBatch() {
+    // 选中优先；没选中则导当前筛选的全部。
+    QVector<QVariantMap> records;
+    const QVector<qint64> ids = selectedImageIds();
+    if (!ids.isEmpty()) {
+        for (qint64 imageId : ids) {
+            const QVariantMap record = repo_->getImage(imageId);
+            if (!record.isEmpty()) records.append(record);
+        }
+    } else {
+        const QString status = comboStatus_->currentData().toString();
+        const QString keyword = editKeyword_->text().trimmed();
+        const bool includeDeleted = checkIncludeDeleted_->isChecked();
+        records = repo_->listImages(status, keyword, includeDeleted, 1000000, 0);
+    }
+    if (records.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("没有可导出的记录。"));
+        return;
+    }
+
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择批量导出目录"), mw_->paths().exportsDir(),
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (directory.isEmpty()) return;
+
+    dr::io::ExportOptions options;
+    options.format = dr::io::ExportFormat::kPng;
+    options.burnOverlays = true;
+    // 一次询问，应用到本批全部影像。
+    if (!ExportOptionsDialog::ask(this, &options.burnOverlays, &options.burnText)) return;
+
+    QProgressDialog progress(QStringLiteral("正在导出…"), QStringLiteral("取消"), 0,
+                             records.size(), this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+
+    int ok = 0;
+    int failed = 0;
+    QStringList errors;
+
+    for (int i = 0; i < records.size(); ++i) {
+        if (progress.wasCanceled()) break;
+        progress.setValue(i);
+        progress.setLabelText(QStringLiteral("正在导出 %1 / %2：%3")
+                                  .arg(i + 1)
+                                  .arg(records.size())
+                                  .arg(records.at(i).value(QStringLiteral("file_name")).toString()));
+        QCoreApplication::processEvents();
+
+        const QVariantMap& record = records.at(i);
+        const qint64 imageId = record.value(QStringLiteral("image_id")).toLongLong();
+        const QString fileName = record.value(QStringLiteral("file_name")).toString();
+        // 输出名带 image_id，避免不同目录下同名文件互相覆盖。
+        const QString base = QStringLiteral("%1_%2")
+                                 .arg(imageId)
+                                 .arg(QFileInfo(fileName).completeBaseName());
+        const QString outBase = QDir(directory).filePath(base);
+
+        // 解码：优先原图；失败退回展示图（预览）。
+        QString absolute = repo_->imageAbsPath(record, false);
+        dr::io::RawImage raw = dr::io::decodeRaw(absolute);
+        if (!raw.ok()) {
+            const QString preview = repo_->imageAbsPath(record, true);
+            if (!preview.isEmpty() && preview != absolute) raw = dr::io::decodeRaw(preview);
+        }
+        if (!raw.ok()) {
+            ++failed;
+            errors << QStringLiteral("%1：%2").arg(fileName, raw.error);
+            continue;
+        }
+
+        // 用「默认窗宽窗位」渲染显示图（批量导出没有逐张的人工 W/L）。
+        dr::WindowLevelLut lut;
+        lut.setDefaultFromImage(raw.image);
+        lut.rebuild(lut.defaultWindowWidth(), lut.defaultWindowLevel());
+
+        const QVector<QVariantMap> defects = repo_->listDefects(imageId, false);
+        QVector<dr::DefectOverlay> overlays;
+        overlays.reserve(defects.size());
+        for (const QVariantMap& defect : defects) overlays.append(overlayFromRow(defect));
+
+        const QImage rendered = dr::io::renderDisplayImage(
+            raw.image, lut, overlays, options.burnOverlays, /*selectedIndex=*/-1,
+            options.burnText);
+
+        // ⚠️ imagePath 写**实际导出的图**（base + 格式后缀），不是库里的
+        //    原始文件名 —— 否则把这份 JSON 交给 labelme，它按 imagePath
+        //    找不到图，标注就悬空了。
+        const QJsonObject payload =
+            buildLabelme(dr::io::exportImageFileName(outBase, options.format),
+                         record.value(QStringLiteral("width")).toInt(),
+                         record.value(QStringLiteral("height")).toInt(), defects, false);
+        const QString jsonText =
+            QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Indented));
+
+        const dr::io::ExportResult result =
+            dr::io::exportImageAndJson(outBase, options, rendered, jsonText);
+        if (result.ok) {
+            ++ok;
+        } else {
+            ++failed;
+            errors << QStringLiteral("%1：%2").arg(fileName, result.error);
+        }
+    }
+    progress.setValue(records.size());
+
+    QString message = QStringLiteral("已导出 %1 张（图片 + 同名 JSON）到：\n%2")
+                          .arg(ok)
+                          .arg(directory);
+    if (failed > 0) message += QStringLiteral("\n\n失败 %1 张").arg(failed);
+    if (!errors.isEmpty()) message += QStringLiteral("\n\n%1").arg(errors.mid(0, 10).join(QStringLiteral("\n")));
+    QMessageBox::information(this, QStringLiteral("批量导出"), message);
+
+    Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
+                           QStringLiteral("批量导出 目录=%1 成功=%2 失败=%3")
+                               .arg(directory)
+                               .arg(ok)
+                               .arg(failed));
 }
 
 }  // namespace weld

@@ -9,6 +9,15 @@ constexpr const char* kDarkTheme = "ui/darkTheme";
 constexpr const char* kDefaultSpacing = "ui/defaultPixelSpacing";
 constexpr const char* kCrosshair = "ui/crosshairVisible";
 constexpr const char* kRulerSync = "ui/rulerSync";
+constexpr const char* kZoomStep = "ui/zoomStepPercent";
+
+/// 滚轮缩放步长（%）的合理区间。
+///
+/// 太小（1%）用户会觉得「滚了没反应」，正是这一项要修的老毛病；太大
+/// （>100%）一格就冲到缩放上下限。默认 15%。
+constexpr int kMinZoomStepPercent = 5;
+constexpr int kMaxZoomStepPercent = 100;
+constexpr int kZoomStepFallback = 15;
 
 /// 像素间距的合理区间（mm/px）。
 ///
@@ -72,6 +81,23 @@ bool UiSettings::rulerSync() {
 void UiSettings::setRulerSync(bool enabled) {
     QSettings settings;
     settings.setValue(QString::fromLatin1(kRulerSync), enabled);
+}
+
+int UiSettings::zoomStepPercent() {
+    QSettings settings;
+    bool ok = false;
+    const int value =
+        settings.value(QString::fromLatin1(kZoomStep), kZoomStepFallback).toInt(&ok);
+    if (!ok || value < kMinZoomStepPercent || value > kMaxZoomStepPercent) {
+        return kZoomStepFallback;
+    }
+    return value;
+}
+
+void UiSettings::setZoomStepPercent(int percent) {
+    if (percent < kMinZoomStepPercent || percent > kMaxZoomStepPercent) return;
+    QSettings settings;
+    settings.setValue(QString::fromLatin1(kZoomStep), percent);
 }
 
 }  // namespace weld

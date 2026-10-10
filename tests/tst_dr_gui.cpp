@@ -16,12 +16,15 @@
 #include <QPixmap>
 #include <QScrollBar>
 #include <QSet>
+#include <QUndoStack>
+#include <QWheelEvent>
 
 #include "dr/core/Geometry.h"
 #include "dr/core/ImageData.h"
 #include "dr/model/DefectOverlay.h"
 #include "dr/core/PixelSpacing.h"
 #include "core/rules.h"
+#include "ui/review/DefectEditDialog.h"
 #include "ui/review/DefectPanel.h"
 #include "dr/ui/IconFactory.h"
 #include "dr/ui/ImageCanvas.h"
@@ -60,6 +63,10 @@ private slots:
     void loadingImageSetsDefaultWindowLevel();
     void fitAndZoomKeepZoomInRange();
     void zoomAnchorKeepsPointUnderMouse();
+    void wheelZoomUsesConfiguredStep();
+    void wheelGestureMapping();
+    void panToolDragsTheView();
+    void zoomInSurvivesViewportResize();
     void centerStaysOnImageWhenFitting();
     void coordinateRoundTrip();
     void invertedOnlyChangesLut();
@@ -75,9 +82,14 @@ private slots:
     void rotationDoesNotLosePixelValues();
 
     // -- 属性面板 -----------------------------------------------------------
-    void propertyPanelCountsAndVerdict();
-    void propertyPanelStandardBidirection();
-    void propertyPanelSettingsRoundTrip();
+    // ⚠️ 评片信息 / 图片工具 / 设置三页签已移除，PropertyPanel 只剩
+    //    「外部页签容器」的职责；标准 / 结论 / 间距 / 语言等行为
+    //    分别迁到 DefectPanel 与 SettingsPage。
+    void propertyPanelInsertExternalTab();
+
+    // -- 缺陷面板 -----------------------------------------------------------
+    void defectPanelStandardRoundTrip();
+    void defectEditDialogReadsFields();
 
     // -- 叠加框与 16bit 抬升 ----------------------------------------------
     // -- 叠加框（DR + 人工复核）--------------------------------------------
@@ -85,10 +97,14 @@ private slots:
     void overlayTransformIsInvertible();
     void overlayTransformFollowsPixelRotation();
     void overlayColorsAndLineWidth();
+    void overlayBoundingHasNoLabelArea();
     void canvasHitTestPrefersTopmost();
     void canvasOverlaySelectionClamps();
     void canvasRotationMovesOverlayWithPixels();
-    void propertyPanelInsertExternalTab();
+    void hiddenOverlayIsNotHitOrEditable();
+    void overlayKeyboardActions();
+    void undoRedoKeySignals();
+    void measurementsAreUndoable();
 
     // -- 16bit 抬升 -------------------------------------------------------
     void fromQImageScalesEightBitBy257();
@@ -100,6 +116,12 @@ private slots:
     void spacingCalibrationRejectsTooShortLine();
     void spacingCalibrationCancelsOnEscape();
     void spacingCalibrationCancelsOnImageChange();
+
+    // -- 图上测距（直尺）---------------------------------------------------
+    void measureToolAddsLineBetweenTwoClicks();
+    void measureToolEscCancelsInProgress();
+    void measureToolRightClickClears();
+    void measurementsClearOnImageChange();
 
     // -- 叠加框的拖动与缩放 ------------------------------------------------
     void hoveringOverlayReportsMoveCursor();
@@ -113,8 +135,8 @@ private slots:
     void hoveredIndexIsClampedWhenOverlaysShrink();
     void saveHandlesScreenshotForManualReview();
 
-    // -- 多语言下的数据稳定性 ----------------------------------------------
-    void gradeComboKeepsStoredValueInAnyLanguage();
+    // -- 等级落库值的稳定性 ------------------------------------------------
+    void gradeComboKeepsStoredValueStable();
 
     // -- 工具栏图标 ---------------------------------------------------------
     void everyGlyphRendersSomething();
@@ -155,6 +177,13 @@ void DrGuiTest::themeInstallsWithoutCrash() {
     QVERIFY(sheet.contains(QStringLiteral("#2563EB")));  ///< 强调色进了 QSS
     QVERIFY(sheet.contains(QStringLiteral("QToolButton:checked")));  ///< 工具选中态高亮
 
+    // 浅色主题同样要自洽：占位符全替换、面板为白、正文为深色。
+    const QPalette light = Theme::lightPalette();
+    QCOMPARE(light.color(QPalette::Active, QPalette::Base), QColor(Theme::Light::kPanel));
+    QCOMPARE(light.color(QPalette::Active, QPalette::Text), QColor(Theme::Light::kText));
+    const QString lightSheet = Theme::lightStyleSheet();
+    QVERIFY(!lightSheet.contains(QStringLiteral("%(")));
+    QVERIFY(lightSheet.contains(QString::fromLatin1(Theme::Light::kWindow)));
 }
 
 void DrGuiTest::emptyCanvasStartsAtFullRange() {
@@ -166,7 +195,6 @@ void DrGuiTest::emptyCanvasStartsAtFullRange() {
     QCOMPARE(canvas.windowWidth(), 65535);
     QCOMPARE(canvas.windowLevel(), 32768);
     QVERIFY(canvas.isCrosshairVisible());
-    QVERIFY(!canvas.areRulersVisible());
 
     // 空影像下的坐标换算不得崩。
     QVERIFY(canvas.viewToImage(QPointF(10, 10)).isNull());
@@ -254,6 +282,159 @@ void DrGuiTest::zoomAnchorKeepsPointUnderMouse() {
              qPrintable(QStringLiteral("锚点 x 漂移 %1").arg(imageBefore.x() - imageAfter.x())));
     QVERIFY2(qAbs(imageAfter.y() - imageBefore.y()) <= 1.0,
              qPrintable(QStringLiteral("锚点 y 漂移 %1").arg(imageBefore.y() - imageAfter.y())));
+}
+
+void DrGuiTest::wheelZoomUsesConfiguredStep() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+    canvas.resize(600, 500);
+    canvas.fitToView();
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    // 一格滚轮 = angleDelta 120。缩放要按 Ctrl。
+    const auto wheel = [&canvas](int delta) {
+        const QPointF pos(100.0, 100.0);
+        QWheelEvent event(pos, canvas.mapToGlobal(pos.toPoint()), QPoint(0, 0),
+                          QPoint(0, delta), Qt::NoButton, Qt::ControlModifier,
+                          Qt::NoScrollPhase, /*inverted=*/false);
+        QApplication::sendEvent(canvas.viewport(), &event);
+    };
+
+    // 默认步长 15% —— 老值是 0.15%，滚半天看不出变化。
+    QCOMPARE(canvas.wheelZoomStepPercent(), 15);
+    canvas.setZoom(1.0);
+    wheel(120);
+    QVERIFY2(std::abs(canvas.zoom() - 1.15) < 1e-6,
+             qPrintable(QStringLiteral("一格后 zoom=%1，应为 1.15").arg(canvas.zoom())));
+
+    // 调大 → 每一格变化更大。
+    canvas.setWheelZoomStepPercent(50);
+    QCOMPARE(canvas.wheelZoomStepPercent(), 50);
+    canvas.setZoom(1.0);
+    wheel(120);
+    QVERIFY2(std::abs(canvas.zoom() - 1.5) < 1e-6,
+             qPrintable(QStringLiteral("一格后 zoom=%1，应为 1.5").arg(canvas.zoom())));
+
+    // 向下滚回去。
+    wheel(-120);
+    QVERIFY2(std::abs(canvas.zoom() - 1.0) < 1e-6,
+             qPrintable(QStringLiteral("反向一格后 zoom=%1，应回到 1.0").arg(canvas.zoom())));
+}
+
+void DrGuiTest::wheelGestureMapping() {
+    ImageCanvas canvas;
+    // 用很大的图：离屏平台不一定认 resize()，视口往往比 400×300 大 ——
+    // 图必须大到任何视口都装不下，滚动条才有范围。
+    canvas.setImage(makeTestImage(2000, 2000));
+    canvas.resize(300, 300);
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+    canvas.zoomToActualSize();  ///< 原尺寸铺满 → 滚动条范围非零
+
+    const auto sendWheel = [&canvas](int dy, int dx, Qt::KeyboardModifiers mods) {
+        const QPointF pos(200.0, 150.0);
+        QWheelEvent event(pos, canvas.mapToGlobal(pos.toPoint()), QPoint(0, 0), QPoint(dx, dy),
+                          Qt::NoButton, mods, Qt::NoScrollPhase, /*inverted=*/false);
+        QApplication::sendEvent(canvas.viewport(), &event);
+    };
+
+    // 普通滚轮 → 上下平移（一滚轮一格 120）。
+    QVERIFY(canvas.verticalScrollBar()->maximum() > 0);
+    canvas.verticalScrollBar()->setValue(canvas.verticalScrollBar()->maximum());
+    const int vBefore = canvas.verticalScrollBar()->value();
+    sendWheel(120, 0, Qt::NoModifier);
+    QCOMPARE(canvas.verticalScrollBar()->value(), vBefore - 120);
+
+    // Shift+滚轮 → 左右平移。
+    QVERIFY(canvas.horizontalScrollBar()->maximum() > 0);
+    canvas.horizontalScrollBar()->setValue(canvas.horizontalScrollBar()->maximum());
+    const int hBefore = canvas.horizontalScrollBar()->value();
+    sendWheel(120, 0, Qt::ShiftModifier);
+    QCOMPARE(canvas.horizontalScrollBar()->value(), hBefore - 120);
+
+    // Ctrl+滚轮 → 缩放；普通滚轮不再改缩放。
+    const double zoomBefore = canvas.zoom();
+    sendWheel(120, 0, Qt::ControlModifier);
+    QVERIFY(canvas.zoom() > zoomBefore);
+    const double zoomAfter = canvas.zoom();
+    sendWheel(-120, 0, Qt::NoModifier);
+    QCOMPARE(canvas.zoom(), zoomAfter);
+}
+
+void DrGuiTest::panToolDragsTheView() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(2000, 2000));
+    canvas.resize(300, 300);
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+    canvas.zoomToActualSize();
+    canvas.setToolMode(ImageCanvas::ToolMode::kPan);
+
+    const int hBefore = canvas.horizontalScrollBar()->value();
+    const int vBefore = canvas.verticalScrollBar()->value();
+
+    // 从中间往左上拖 → 视图内容跟手（滚动条值变大）。
+    const QPointF from = canvas.mapFromScene(QPointF(500, 400));
+    const QPointF to = canvas.mapFromScene(QPointF(400, 320));
+    const auto send = [&canvas](QEvent::Type type, const QPointF& p, Qt::MouseButton button,
+                                Qt::MouseButtons buttons) {
+        QMouseEvent event(type, p, p, p, button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(canvas.viewport(), &event);
+    };
+    send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+    send(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+    send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+
+    QVERIFY2(canvas.horizontalScrollBar()->value() != hBefore ||
+                 canvas.verticalScrollBar()->value() != vBefore,
+             "「拖动画布」工具没有平移视图");
+    QVERIFY(canvas.horizontalScrollBar()->value() > hBefore);
+    QVERIFY(canvas.verticalScrollBar()->value() > vBefore);
+}
+
+void DrGuiTest::zoomInSurvivesViewportResize() {
+    ImageCanvas canvas;
+    // 比视口大：放大后会出现滚动条，进而触发 viewport 尺寸变化。
+    canvas.setImage(makeTestImage(900, 700));
+    canvas.resize(600, 500);
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+    canvas.fitToView();
+    const double fit = canvas.zoom();
+
+    const auto wheel = [&canvas](int delta) {
+        const QPointF pos(200.0, 200.0);
+        QWheelEvent event(pos, canvas.mapToGlobal(pos.toPoint()), QPoint(0, 0),
+                          QPoint(0, delta), Qt::NoButton, Qt::ControlModifier,
+                          Qt::NoScrollPhase, /*inverted=*/false);
+        QApplication::sendEvent(canvas.viewport(), &event);
+    };
+    wheel(120);
+    const double zoomed = canvas.zoom();
+    QVERIFY2(zoomed > fit, "滚轮放大没有生效");
+
+    // ⚠️ 回归：放大后滚动条出现 → viewport 尺寸变化 → resizeEvent。
+    //    之前这里会把用户的放大**拽回 fit**，表现是「只能缩小、不能放大」。
+    canvas.resize(canvas.width() - 40, canvas.height() - 40);
+    QCoreApplication::processEvents();
+    QVERIFY2(std::abs(canvas.zoom() - zoomed) < 1e-9,
+             qPrintable(QStringLiteral("窗口尺寸变化把放大结果从 %1 拽回 %2")
+                            .arg(zoomed)
+                            .arg(canvas.zoom())));
+
+    // 对照：处于「自动适配」状态时 resize，应重适配 —— 缩放应等于**按当前
+    // viewport 重算的 fit**（不写死具体尺寸，避开离屏平台对窗口尺寸的干预）。
+    canvas.fitToView();
+    canvas.resize(canvas.width() / 2, canvas.height() / 2);
+    QCoreApplication::processEvents();
+    const double fitNow = std::min(canvas.viewport()->width() / 900.0,
+                                   canvas.viewport()->height() / 700.0);
+    const double expected = std::min(8.0, std::max(0.10, fitNow));
+    QVERIFY2(std::abs(canvas.zoom() - expected) < 1e-6,
+             qPrintable(QStringLiteral("fit 状态下 resize 没有重适配：zoom=%1 期望=%2")
+                            .arg(canvas.zoom())
+                            .arg(expected)));
 }
 
 void DrGuiTest::centerStaysOnImageWhenFitting() {
@@ -495,26 +676,12 @@ void DrGuiTest::rotationDoesNotLosePixelValues() {
     QCOMPARE(int(canvas.image().maxValue()), 2047);  ///< 32*64-1，未溢出 16bit
 }
 
-void DrGuiTest::propertyPanelCountsAndVerdict() {
-    PropertyPanel panel;
-    QSignalSpy verdictSpy(&panel, &PropertyPanel::qualifiedChanged);
+void DrGuiTest::defectPanelStandardRoundTrip() {
+    using weld::DefectPanel;
+    DefectPanel panel;
 
-    panel.setDefectCount(3);
-    panel.setNonConformCount(1);
-    QVERIFY(panel.isQualified());  ///< 默认合格 */
-
-    panel.setQualified(false);
-    QVERIFY(!panel.isQualified());
-    QCOMPARE(verdictSpy.count(), 1);
-
-    // 负数计数必须被钳到 0，不能显示 "-1"。
-    panel.setDefectCount(-5);
-    panel.setNonConformCount(-1);
-}
-
-void DrGuiTest::propertyPanelStandardBidirection() {
-    PropertyPanel panel;
-    QSignalSpy spy(&panel, &PropertyPanel::standardChanged);
+    // 默认是候选里的第一条。
+    QVERIFY(!panel.standard().isEmpty());
 
     // 候选内的标准 → 切 index，不重复插入。
     panel.setStandard(QStringLiteral("ASME V"));
@@ -523,38 +690,33 @@ void DrGuiTest::propertyPanelStandardBidirection() {
     // 候选外的标准（企业内控标准）→ 必须插入，不能被静默丢弃。
     panel.setStandard(QStringLiteral("Q/YC 1001-2018"));
     QCOMPARE(panel.standard(), QStringLiteral("Q/YC 1001-2018"));
-    QVERIFY(spy.count() >= 2);
 
     // 空串不应改变当前值。
     panel.setStandard(QString());
     QCOMPARE(panel.standard(), QStringLiteral("Q/YC 1001-2018"));
 }
 
-void DrGuiTest::propertyPanelSettingsRoundTrip() {
-    PropertyPanel panel;
-    QSignalSpy rulerSpy(&panel, &PropertyPanel::rulerSyncChanged);
+void DrGuiTest::defectEditDialogReadsFields() {
+    weld::DefectEditDialog::Initial initial;
+    initial.className = QStringLiteral("气孔");
+    initial.severity = 2;
+    initial.reason = QStringLiteral("原备注");
 
-    // ⚠️ 下拉框里放的是**显示名**，不是语言代码。代码（zh-TW）是设置里
-    //    存的东西，显示名会随译文变。两者都收，但读回来的是显示名。
-    panel.setLanguage(QStringLiteral("zh-TW"));
-    QCOMPARE(panel.language(), QStringLiteral("繁體中文"));
-    panel.setLanguage(QStringLiteral("English"));
-    QCOMPARE(panel.language(), QStringLiteral("English"));
-    panel.setLanguage(QStringLiteral("简体中文"));
-    QCOMPARE(panel.language(), QStringLiteral("简体中文"));
+    weld::DefectEditDialog dialog({QStringLiteral("气孔"), QStringLiteral("裂纹")}, initial,
+                                  /*deleted=*/false);
+    QCOMPARE(dialog.className(), QStringLiteral("气孔"));
+    QVERIFY(dialog.severity().has_value());
+    QCOMPARE(*dialog.severity(), 2);
+    QCOMPARE(dialog.reason(), QStringLiteral("原备注"));
+    QCOMPARE(dialog.action(), weld::DefectEditDialog::Action::kNone);
 
-    panel.setDefaultPixelSpacing(0.15);
-    QVERIFY(qAbs(panel.defaultPixelSpacing() - 0.15) < 1e-9);
-
-    // 非法间距（<=0）必须被忽略，不能把 spinbox 弄成 0。
-    panel.setDefaultPixelSpacing(-1.0);
-    QVERIFY(qAbs(panel.defaultPixelSpacing() - 0.15) < 1e-9);
-
-    panel.setCrosshairVisible(false);
-    QVERIFY(!panel.isCrosshairVisible());
-    panel.setRulerSyncEnabled(true);
-    QVERIFY(panel.isRulerSyncEnabled());
-    QCOMPARE(rulerSpy.count(), 1);
+    // ⚠️「未定级」必须读回 nullopt，不能被 0 顶替。
+    weld::DefectEditDialog::Initial pending;
+    pending.className = QStringLiteral("气孔");
+    pending.severity = std::nullopt;
+    weld::DefectEditDialog dialog2({QStringLiteral("气孔")}, pending, /*deleted=*/true);
+    QVERIFY(!dialog2.severity().has_value());
+    QCOMPARE(dialog2.className(), QStringLiteral("气孔"));
 }
 
 // -- 叠加框 -------------------------------------------------------------------
@@ -663,6 +825,23 @@ void DrGuiTest::overlayColorsAndLineWidth() {
     QCOMPARE(overlayColor(both), overlayColor(over));
 }
 
+void DrGuiTest::overlayBoundingHasNoLabelArea() {
+    // 框上不再画文字：boundingRect 只比框本身大一圈 8px 内边距，
+    // 不再为「框上方的标签」预留高度。
+    DefectOverlay overlay;
+    overlay.cornerA = QPointF(10, 10);
+    overlay.cornerB = QPointF(60, 40);
+    overlay.label = QStringLiteral("一个很长很长的类别名，以前会换行占很大一块");
+    overlay.label2 = QStringLiteral("95% 2级 12.3mm");
+
+    CanvasOverlayItem item(overlay);
+    const QRectF rect = item.boundingRect();
+    QCOMPARE(rect.left(), 2.0);
+    QCOMPARE(rect.top(), 2.0);
+    QCOMPARE(rect.width(), 66.0);   ///< (60-10) + 8*2
+    QCOMPARE(rect.height(), 46.0);  ///< (40-10) + 8*2
+}
+
 void DrGuiTest::canvasHitTestPrefersTopmost() {
     ImageCanvas canvas;
     canvas.setImage(makeTestImage(200, 200));
@@ -730,28 +909,123 @@ void DrGuiTest::canvasRotationMovesOverlayWithPixels() {
     QCOMPARE(canvas.quarterTurns(), 0);
 }
 
+void DrGuiTest::hiddenOverlayIsNotHitOrEditable() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+
+    DefectOverlay hidden;
+    hidden.cornerA = QPointF(50, 50);
+    hidden.cornerB = QPointF(150, 150);
+    hidden.hidden = true;  ///< 类别过滤 / 全局隐藏
+
+    DefectOverlay shown;
+    shown.cornerA = QPointF(200, 200);
+    shown.cornerB = QPointF(300, 280);
+
+    canvas.setDefectOverlays({hidden, shown});
+
+    // 隐藏的框命中不到、不给把手；可见的正常。
+    QCOMPARE(canvas.hitTestOverlay(QPointF(100, 100)), -1);
+    QCOMPARE(canvas.hitTestOverlay(QPointF(250, 240)), 1);
+    QVERIFY(!canvas.isOverlayEditable(0));
+    QVERIFY(canvas.isOverlayEditable(1));
+
+    // 透明度钳到 [0.1, 1]。
+    canvas.setOverlayOpacity(0.0);
+    QCOMPARE(canvas.overlayOpacity(), 0.1);
+    canvas.setOverlayOpacity(2.0);
+    QCOMPARE(canvas.overlayOpacity(), 1.0);
+}
+
+void DrGuiTest::overlayKeyboardActions() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    DefectOverlay overlay;
+    overlay.cornerA = QPointF(100, 100);
+    overlay.cornerB = QPointF(200, 180);
+    canvas.setDefectOverlays({overlay});
+    canvas.setSelectedOverlay(0);
+
+    QSignalSpy deleted(&canvas, &ImageCanvas::overlayDeleteRequested);
+    QSignalSpy duplicated(&canvas, &ImageCanvas::overlayDuplicateRequested);
+    QSignalSpy moved(&canvas, &ImageCanvas::overlayMoved);
+
+    const auto sendKey = [&canvas](int key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QKeyEvent event(QEvent::KeyPress, key, mods);
+        QApplication::sendEvent(&canvas, &event);
+    };
+
+    sendKey(Qt::Key_Delete);
+    QCOMPARE(deleted.count(), 1);
+    QCOMPARE(deleted.first().at(0).toInt(), 0);
+
+    sendKey(Qt::Key_D, Qt::ControlModifier);
+    QCOMPARE(duplicated.count(), 1);
+
+    // 方向键微调 1px（Shift = 10px）。
+    sendKey(Qt::Key_Right);
+    QCOMPARE(moved.count(), 1);
+    QCOMPARE(moved.first().at(1).toPointF().x(), 101.0);
+    sendKey(Qt::Key_Down, Qt::ShiftModifier);
+    QCOMPARE(moved.count(), 2);
+    QCOMPARE(moved.last().at(2).toPointF().y(), 190.0);
+}
+
+void DrGuiTest::undoRedoKeySignals() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(100, 100));
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    QSignalSpy undo(&canvas, &ImageCanvas::undoRequested);
+    QSignalSpy redo(&canvas, &ImageCanvas::redoRequested);
+
+    const auto sendKey = [&canvas](int key, Qt::KeyboardModifiers mods) {
+        QKeyEvent event(QEvent::KeyPress, key, mods);
+        QApplication::sendEvent(&canvas, &event);
+    };
+
+    sendKey(Qt::Key_Z, Qt::ControlModifier);
+    QCOMPARE(undo.count(), 1);
+    sendKey(Qt::Key_Y, Qt::ControlModifier);
+    QCOMPARE(redo.count(), 1);
+    sendKey(Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(redo.count(), 2);
+
+    // 不带 Ctrl 的 Z 不触发撤销。
+    sendKey(Qt::Key_Z, Qt::NoModifier);
+    QCOMPARE(undo.count(), 1);
+}
+
 void DrGuiTest::propertyPanelInsertExternalTab() {
     PropertyPanel panel;
-    QWidget* extra = new QWidget();
-    const int index = panel.insertExternalTab(0, QStringLiteral("缺陷复核"), extra);
+    QWidget* first = new QWidget();
+    // ⚠️ PropertyPanel 不再有内置页签，下标 0 就是第一个外部页签。
+    const int index = panel.insertExternalTab(0, QStringLiteral("缺陷复核"), first);
     QCOMPARE(index, 0);
     QCOMPARE(panel.externalTabCount(), 1);
-    // ⚠️ insertTab 后 Qt 会把当前页签切到新插入的那个（内容变了），
-    //    这里显式设一次再断言，不依赖 Qt 的默认行为。
     panel.setCurrentTab(0);
     QCOMPARE(panel.currentTab(), 0);
 
+    // 第二个外部页签：验证插入位置与切换。
+    QWidget* second = new QWidget();
+    QCOMPARE(panel.insertExternalTab(1, QStringLiteral("附加"), second), 1);
+    QCOMPARE(panel.externalTabCount(), 2);
+    panel.setCurrentTab(1);
+    QCOMPARE(panel.currentTab(), 1);
+
     // ⚠️ 传 nullptr 必须安全返回 -1：QTabWidget::insertTab(负索引, nullptr)
-    //    会把上一个页签移除掉，静默丢掉内置页签。
+    //    会把上一个页签移除掉，静默丢掉页签。
     QCOMPARE(panel.insertExternalTab(0, QStringLiteral("空"), nullptr), -1);
-    QCOMPARE(panel.externalTabCount(), 1);
+    QCOMPARE(panel.externalTabCount(), 2);
 
     // setCurrentTab 越界要忽略。
     panel.setCurrentTab(0);
     panel.setCurrentTab(99);
     QCOMPARE(panel.currentTab(), 0);  ///< 越界必须忽略，不能把页签切成 -1
-    panel.setCurrentTab(1);
-    QCOMPARE(panel.currentTab(), 1);
 }
 
 void DrGuiTest::fromQImageScalesEightBitBy257() {
@@ -1075,9 +1349,9 @@ void DrGuiTest::saveHandlesScreenshotForManualReview() {
     fixture.canvas.grab().save(QStringLiteral("canvas_handles_zoomed.png"));
 }
 
-// -- 多语言下的数据稳定性 ---------------------------------------------------
+// -- 等级落库值的稳定性 -----------------------------------------------------
 
-void DrGuiTest::gradeComboKeepsStoredValueInAnyLanguage() {
+void DrGuiTest::gradeComboKeepsStoredValueStable() {
     using weld::DefectPanel;
     using weld::allGrades;
     using weld::kGradePass;
@@ -1085,8 +1359,8 @@ void DrGuiTest::gradeComboKeepsStoredValueInAnyLanguage() {
     using weld::kGradeScrap;
     using weld::kGradePending;
     // ⚠️ 等级是**落库的值**（image_record.quality_grade 存的就是「合格」
-    //    这种中文）。界面切到英文之后，如果下拉框直接拿 currentText()
-    //    当值，「合格」就会变成 "Pass" 写进数据库 —— 历史数据当场分成
+    //    这种中文）。如果下拉框直接拿 currentText() 当值，以后只要改了
+    //    显示文案，「合格」就会被写成别的字进数据库 —— 历史数据当场分成
     //    两套，统计与判据全乱，而且**用户看不到任何异常**。
     //
     //    所以下拉项的 userData 永远是稳定值，读的时候取 currentData()。
@@ -1138,6 +1412,21 @@ CalibrationRun dragCalibration(ImageCanvas& canvas, const QPointF& a, const QPoi
     send(QEvent::MouseMove, viewB, Qt::NoButton, Qt::LeftButton);
     send(QEvent::MouseButtonRelease, viewB, Qt::LeftButton, Qt::NoButton);
     return run;
+}
+
+/// 在图像坐标 imagePos 处点一下（按下 + 松开）。
+///
+/// ⚠️ 同 dragCalibration：必须显式给 scenePos / globalPos，否则 Qt 补
+///    (0,0)，坐标全错而事件照样被处理。
+void clickCanvas(ImageCanvas& canvas, const QPointF& imagePos,
+                 Qt::MouseButton button = Qt::LeftButton) {
+    const QPointF view = canvas.mapFromScene(imagePos);
+    QMouseEvent press(QEvent::MouseButtonPress, view, view, view, button, button,
+                      Qt::NoModifier);
+    QApplication::sendEvent(canvas.viewport(), &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, view, view, view, button, Qt::NoButton,
+                        Qt::NoModifier);
+    QApplication::sendEvent(canvas.viewport(), &release);
 }
 
 }  // namespace
@@ -1221,6 +1510,128 @@ void DrGuiTest::spacingCalibrationCancelsOnImageChange() {
     // 没有影像时也不该进入标定。
     canvas.beginSpacingCalibration();
     QVERIFY(!canvas.isCalibratingSpacing());
+}
+
+// -- 图上测距（直尺）----------------------------------------------------------
+
+void DrGuiTest::measureToolAddsLineBetweenTwoClicks() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+    canvas.resize(600, 500);
+    canvas.fitToView();
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    QSignalSpy added(&canvas, &ImageCanvas::measurementAdded);
+    canvas.setMeasureEnabled(true);
+    QVERIFY(canvas.isMeasureEnabled());
+    QCOMPARE(canvas.measurementCount(), 0);
+
+    // 第一点只起手，不落线。
+    clickCanvas(canvas, QPointF(100, 100));
+    QCOMPARE(canvas.measurementCount(), 0);
+    // 第二点落线：图像坐标 100 像素。
+    clickCanvas(canvas, QPointF(200, 100));
+    QCOMPARE(canvas.measurementCount(), 1);
+    QCOMPARE(added.count(), 1);
+    QVERIFY2(std::abs(added.first().at(0).toDouble() - 100.0) < 0.5,
+             qPrintable(QStringLiteral("量到 %1 像素，应为 100")
+                            .arg(added.first().at(0).toDouble())));
+
+    // 可累计多条。
+    clickCanvas(canvas, QPointF(100, 150));
+    clickCanvas(canvas, QPointF(100, 200));
+    QCOMPARE(canvas.measurementCount(), 2);
+}
+
+void DrGuiTest::measureToolEscCancelsInProgress() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    canvas.setMeasureEnabled(true);
+    clickCanvas(canvas, QPointF(100, 100));  ///< 起手
+    QCOMPARE(canvas.measurementCount(), 0);
+
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &escape);
+
+    // 取消后，下一点应重新起手 —— 不会把「取消前那点」和「现在这点」
+    // 连成一条线。
+    clickCanvas(canvas, QPointF(200, 100));
+    QCOMPARE(canvas.measurementCount(), 0);
+    clickCanvas(canvas, QPointF(300, 100));
+    QCOMPARE(canvas.measurementCount(), 1);
+}
+
+void DrGuiTest::measureToolRightClickClears() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    canvas.setMeasureEnabled(true);
+    clickCanvas(canvas, QPointF(100, 100));
+    clickCanvas(canvas, QPointF(200, 100));
+    QCOMPARE(canvas.measurementCount(), 1);
+
+    clickCanvas(canvas, QPointF(150, 150), Qt::RightButton);
+    QCOMPARE(canvas.measurementCount(), 0);
+}
+
+void DrGuiTest::measurementsClearOnImageChange() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    canvas.setMeasureEnabled(true);
+    clickCanvas(canvas, QPointF(100, 100));
+    clickCanvas(canvas, QPointF(200, 100));
+    QCOMPARE(canvas.measurementCount(), 1);
+
+    // 换图清空：测距线钉在某一幅影像的像素坐标上。
+    canvas.setImage(makeTestImage(400, 300));
+    QCOMPARE(canvas.measurementCount(), 0);
+
+    // 旋转也清空（存的是当前视图坐标，转完就对不上了）。
+    clickCanvas(canvas, QPointF(100, 100));
+    clickCanvas(canvas, QPointF(200, 100));
+    QCOMPARE(canvas.measurementCount(), 1);
+    canvas.rotateQuarter(1);
+    QCOMPARE(canvas.measurementCount(), 0);
+}
+
+void DrGuiTest::measurementsAreUndoable() {
+    ImageCanvas canvas;
+    canvas.setImage(makeTestImage(400, 300));
+    canvas.resize(600, 500);
+    canvas.fitToView();
+    canvas.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
+
+    QUndoStack stack;
+    canvas.setUndoStack(&stack);
+    canvas.setMeasureEnabled(true);
+    QVERIFY(!stack.canUndo());
+
+    // 落一条测距线 → 进撤销栈。
+    clickCanvas(canvas, QPointF(100, 100));
+    clickCanvas(canvas, QPointF(200, 100));
+    QCOMPARE(canvas.measurementCount(), 1);
+    QVERIFY(stack.canUndo());
+
+    stack.undo();
+    QCOMPARE(canvas.measurementCount(), 0);
+    stack.redo();
+    QCOMPARE(canvas.measurementCount(), 1);
+
+    // 清空也可撤。
+    canvas.clearMeasurements();
+    QCOMPARE(canvas.measurementCount(), 0);
+    stack.undo();
+    QCOMPARE(canvas.measurementCount(), 1);
 }
 
 // -- 工具栏图标 -------------------------------------------------------------

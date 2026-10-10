@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QDir>
 #include <QSettings>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -27,7 +28,7 @@
 #include "dr/ui/ToolBarBuilder.h"
 #include "ui/review/DefectFields.h"
 #include "ui/review/DefectPanel.h"
-#include "app/language.h"
+#include "app/paths.h"
 #include "app/ui_settings.h"
 #include "dr/ui/PropertyPanel.h"
 #include "ui/pages/review_page.h"
@@ -79,6 +80,7 @@ private slots:
     void formatIsInferredFromExtension();
     void displayImageGoesThroughLut();
     void displayImageBurnsOverlaysAtImageEdges();
+    void displayImageBurnOptionsAreIndependent();
     void gray16KeepsOriginalPixelValues();
     void exportWritesBothImageAndJson();
     void exportRefusesNullImage();
@@ -87,6 +89,7 @@ private slots:
 
     // -- 工具栏裁剪后的结构 -----------------------------------------------
     void rulerIsNotAModeTool();
+    void toolbarIconsFollowTheme();
 
     // -- 快捷键自定义（M7）------------------------------------------------
     void shortcutRegisterNeedsStableId();
@@ -95,17 +98,12 @@ private slots:
     void shortcutFactoryDefaultSurvivesOverride();
     void shortcutSettingsRoundTrip();
 
-    // -- 多语言（M7）------------------------------------------------------
-    void languageCodesAndDisplayNamesRoundTrip();
-    void languageDefaultsToSimplifiedChinese();
-    void languageSelectionIsPersisted();
-    void installedCatalogActuallyTranslates();
-    void missingCatalogKeepsChineseInsteadOfFailing();
-
     // -- 界面偏好持久化（M7）----------------------------------------------
     void uiSettingsDefaultsAreSane();
     void uiSettingsRoundTrip();
     void uiSettingsRejectsIllegalSpacing();
+    void zoomStepPercentRoundTrip();
+    void configuredDataDirIsPersistedAndUsedByCreate();
 
     // -- 对话框 -----------------------------------------------------------
     void tagViewerShowsPlaceholderForEmptyTable();
@@ -316,6 +314,46 @@ void ToolSystemTest::displayImageBurnsOverlaysAtImageEdges() {
     QVERIFY2(foundLabelPixels, "贴左上角的缺陷标签没有画进图内");
 }
 
+void ToolSystemTest::displayImageBurnOptionsAreIndependent() {
+    // 纯白底图：这样「深色像素」只可能来自标签，不会把底图的暗部误判成文字。
+    dr::ImageData image = dr::ImageData::create(64, 64);
+    for (int y = 0; y < 64; ++y) {
+        quint16* line = image.mutableScanLine(y);
+        if (line == nullptr) continue;
+        for (int x = 0; x < 64; ++x) line[x] = 65535;
+    }
+    dr::WindowLevelLut lut;
+    lut.rebuild(65535, 32768);  ///< 全量程：65535 映射到纯白
+    lut.setInverted(false);
+
+    dr::DefectOverlay box;
+    box.cornerA = QPointF(10, 30);
+    box.cornerB = QPointF(50, 50);
+    box.label = QStringLiteral("裂纹");
+
+    // 标签画在框上沿外侧（y 约 15~28），比框线深得多 —— 用作「有没有文字」
+    // 的判据。框线是亮红 (#FF4D4F)，不会误判。
+    auto hasDarkPixels = [](const QImage& img) {
+        for (int y = 6; y < 29; ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                if (img.pixelColor(x, y).lightness() < 128) return true;
+            }
+        }
+        return false;
+    };
+
+    const QImage withText = dr::io::renderDisplayImage(image, lut, {box}, true, -1, true);
+    QVERIFY2(hasDarkPixels(withText), "开启文字时框上沿应出现类别标签");
+
+    const QImage withoutText = dr::io::renderDisplayImage(image, lut, {box}, true, -1, false);
+    QVERIFY2(!hasDarkPixels(withoutText), "关掉文字后框上沿仍出现标签");
+
+    // 完全不烧录：与「无叠加」逐点相等（一像素都不动）。
+    const QImage plain = dr::io::renderDisplayImage(image, lut, {}, false);
+    const QImage notBurned = dr::io::renderDisplayImage(image, lut, {box}, false, -1, true);
+    QCOMPARE(notBurned, plain);
+}
+
 void ToolSystemTest::gray16KeepsOriginalPixelValues() {
     const dr::ImageData image = makeGradient(48, 32);
     const QImage rendered = dr::io::renderGray16(image);
@@ -387,6 +425,12 @@ void ToolSystemTest::exportWritesBothImageAndJson() {
     QVERIFY(result.imageBytes > 0);
     QCOMPARE(result.jsonBytes, json.toUtf8().size());
 
+    // ⚠️ JSON 里写的 imagePath 必须等于**实际写出的图**的文件名 —— 否则
+    //    labelme 按 imagePath 找不到底图，标注就悬空了。调用方按
+    //    exportImageFileName() 推算这个值，这里校验两者同一套规则。
+    QCOMPARE(dr::io::exportImageFileName(base, options.format),
+             QFileInfo(result.imagePath).fileName());
+
     // ⚠️ 回读校验：只断言「文件存在且字节数 > 0」是不够的 ——
     //    写坏一半的 PNG 同样满足这两条。必须真的读回来、尺寸对得上，
     //    才能说明归档件是可用的。
@@ -430,6 +474,10 @@ void ToolSystemTest::exportWritesBothImageAndJson() {
         QDir(dir.path()).filePath(QStringLiteral("case3.jpg")), options, rendered, json);
     QVERIFY2(wrongSuffix.ok, qPrintable(wrongSuffix.error));
     QCOMPARE(QFileInfo(wrongSuffix.imagePath).fileName(), QStringLiteral("case3.png"));
+    // 剥后缀的规则也要在 exportImageFileName 里一致体现。
+    QCOMPARE(dr::io::exportImageFileName(QDir(dir.path()).filePath(QStringLiteral("case3.jpg")),
+                                         options.format),
+             QStringLiteral("case3.png"));
 }
 
 void ToolSystemTest::exportRefusesNullImage() {
@@ -512,9 +560,8 @@ void ToolSystemTest::exportLeavesNoPartialFileOnFailure() {
 // -- 工具栏结构 -----------------------------------------------------------
 
 void ToolSystemTest::rulerIsNotAModeTool() {
-    // 结构性断言：直尺必须是可勾选的开关，且不进互斥的模式组。
-    // 这条测试保护的是**语义**而不是外观 —— 把它塞进互斥组之后
-    // 界面上「看不出哪里错了」，只会表现为「点两下才切得回框选」。
+    // 结构性断言：拖动 / 框选 / 直尺 三个可勾选工具在**同一个互斥组**里，
+    // 复核页「同时只能有一个功能在按」。
     QWidget owner;
     dr::ToolBarBuilder::Actions actions;
     // 单行工具栏：13 项放得下，两行会让画布白白少一行高度。
@@ -523,10 +570,10 @@ void ToolSystemTest::rulerIsNotAModeTool() {
 
     QVERIFY(actions.tool.ruler != nullptr);
     QVERIFY(actions.tool.ruler->isCheckable());
-    QVERIFY(!actions.toolGroup->actions().contains(actions.tool.ruler));
 
-    // 两个模式工具都在互斥组里，且默认选中「框选区域」。
-    QCOMPARE(actions.toolGroup->actions().size(), 2);
+    // 三个工具都在互斥组里（默认仍是「框选区域」，复核页会改成「拖动画布」）。
+    QCOMPARE(actions.toolGroup->actions().size(), 3);
+    QVERIFY(actions.toolGroup->actions().contains(actions.tool.ruler));
     QVERIFY(actions.toolGroup->actions().contains(actions.tool.reviewBox));
     QVERIFY(actions.toolGroup->actions().contains(actions.tool.pan));
     QVERIFY(actions.tool.reviewBox->isChecked());
@@ -563,6 +610,36 @@ void ToolSystemTest::rulerIsNotAModeTool() {
     // 13 个动作要有 13 个**互不相同**的图标 —— 有重复就说明有动作
     // 拿错了图标（复制粘贴时最容易发生）。
     QCOMPARE(iconKeys.size(), 13);
+}
+
+void ToolSystemTest::toolbarIconsFollowTheme() {
+    // ⚠️ 图标颜色是 build() 时按**当前调色板**烘进 QPixmap 的。切到浅色主题
+    //    后若不重画，一排浅色线条图标落在白底上会糊成一片 —— 而界面上
+    //    看不出来「是图标颜色错了」还是「按钮没了」。
+    QWidget darkOwner;
+    QPalette darkPalette = darkOwner.palette();
+    darkPalette.setColor(QPalette::ButtonText, QColor(0xD4, 0xD4, 0xD4));
+    darkOwner.setPalette(darkPalette);
+
+    dr::ToolBarBuilder::Actions actions;
+    const QList<QToolBar*> bars = dr::ToolBarBuilder::build(&darkOwner, &darkOwner, &actions);
+    QVERIFY(!bars.isEmpty());
+    QToolBar* bar = bars.first();
+
+    QAction* fit = actions.view.fitInView;
+    QVERIFY(fit != nullptr);
+    const QImage before = fit->icon().pixmap(24, 24).toImage();
+    QVERIFY(!before.isNull());
+
+    // 换一个浅色调色板，重新渲染 —— 图标必须跟着变。
+    QWidget lightOwner;
+    QPalette lightPalette = lightOwner.palette();
+    lightPalette.setColor(QPalette::ButtonText, QColor(0x1E, 0x1E, 0x1E));
+    lightOwner.setPalette(lightPalette);
+
+    dr::ToolBarBuilder::refreshIcons(bar, &lightOwner);
+    const QImage after = fit->icon().pixmap(24, 24).toImage();
+    QVERIFY2(before != after, "切主题后工具栏图标没有重画（仍用旧调色板颜色）");
 }
 
 // -- 快捷键自定义（M7）------------------------------------------------------
@@ -777,115 +854,6 @@ void ToolSystemTest::shortcutSettingsRoundTrip() {
     }
 }
 
-// -- 多语言（M7）------------------------------------------------------------
-
-void ToolSystemTest::languageCodesAndDisplayNamesRoundTrip() {
-    const QStringList codes = AppLanguage::candidates();
-    QCOMPARE(codes.size(), 3);
-    QVERIFY(codes.contains(QStringLiteral("zh-CN")));
-    QVERIFY(codes.contains(QStringLiteral("zh-TW")));
-    QVERIFY(codes.contains(QStringLiteral("en")));
-
-    // 代码 ⇄ 显示名必须双向可逆 —— 下拉框里放的是显示名，QSettings 里
-    // 存的是代码，映射错一个方向就会「选了英文重启还是中文」。
-    for (const QString& code : codes) {
-        const QString name = AppLanguage::displayName(code);
-        QVERIFY2(!name.isEmpty(), qPrintable(QStringLiteral("%1 没有显示名").arg(code)));
-        QCOMPARE(AppLanguage::codeForDisplayName(name), code);
-    }
-    // 直接传代码也要认。
-    QCOMPARE(AppLanguage::codeForDisplayName(QStringLiteral("en")), QStringLiteral("en"));
-    // 认不出的返回空，绝不瞎猜一个语言。
-    QVERIFY(AppLanguage::codeForDisplayName(QStringLiteral("klingon")).isEmpty());
-}
-
-void ToolSystemTest::languageDefaultsToSimplifiedChinese() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    SettingsSandbox sandbox(dir.path());
-
-    // ⚠️ 默认必须是 zh-CN（源语言，不需要翻译文件）。默认成 zh-TW 或 en 的话，
-    //    没装翻译文件的机器一起来就是英文夹中文。
-    QCOMPARE(AppLanguage::current(), QStringLiteral("zh-CN"));
-    QCOMPARE(AppLanguage::displayName(QStringLiteral("zh-CN")), QStringLiteral("简体中文"));
-
-    // 设置文件被写坏时也要回落，而不是返回空串。
-    QSettings settings;
-    settings.setValue(QStringLiteral("ui/language"), QStringLiteral("not-a-language"));
-    settings.sync();
-    QCOMPARE(AppLanguage::current(), QStringLiteral("zh-CN"));
-}
-
-void ToolSystemTest::languageSelectionIsPersisted() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    SettingsSandbox sandbox(dir.path());
-
-    AppLanguage::setCurrent(QStringLiteral("en"));
-    QCOMPARE(AppLanguage::current(), QStringLiteral("en"));
-    AppLanguage::setCurrent(QStringLiteral("zh-TW"));
-    QCOMPARE(AppLanguage::current(), QStringLiteral("zh-TW"));
-
-    // 非法代码不该被存进去 —— 存了的话下次启动会读到它，然后回落，
-    // 用户会觉得「我明明选了英文」。
-    AppLanguage::setCurrent(QStringLiteral("bogus"));
-    QCOMPARE(AppLanguage::current(), QStringLiteral("zh-CN"));
-}
-
-void ToolSystemTest::installedCatalogActuallyTranslates() {
-    // ⚠️ 这条是**真正的验收**：前面几条只验了「设置存对了」，
-    //    而多语言要成立，必须真的从 .qm 里查出译文来。
-    //    .ts 写好了但 lrelease 没跑、或 .qm 放错目录，前几条照样全绿。
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    SettingsSandbox sandbox(dir.path());
-
-    AppLanguage::setCurrent(QStringLiteral("en"));
-    QVERIFY2(AppLanguage::install(*qApp),
-             "英文翻译没装上 —— 检查 .qm 是否生成到了 <可执行文件目录>/translations");
-
-    // ⚠️ context 必须是 lupdate 实际归的那个（ToolBarBuilder），不是
-    //    我们更想叫的名字。对不上时 .ts 里译文齐全、程序照常跑，
-    //    只是永远查不到译文 —— 这条断言就是那个坑的守门人。
-    QCOMPARE(QCoreApplication::translate("ToolBarBuilder", "框选区域"), QStringLiteral("Draw Box"));
-    QCOMPARE(QCoreApplication::translate("ToolBarBuilder", "自适应大小"),
-             QStringLiteral("Fit to Window"));
-    // 带占位符的条目，%1 必须原样保留，否则 QString::arg 会拿到错位的数据。
-    QCOMPARE(QCoreApplication::translate("ImageCanvas", "%1 px"), QStringLiteral("%1 px"));
-
-    // ⚠️ 类内 tr() 的 context 到底带不带命名空间？这决定了 .ts 里的
-    //    <name> 该写什么。实测一把再断言，别猜 —— 猜错的表现是
-    //    「工具栏是英文、属性面板还是中文」，而两者都编译通过。
-    qWarning("CTX PropertyPanel=[%s] ReviewPage=[%s] ImageCanvas=[%s]",
-             qPrintable(QString::fromLatin1(
-                 weld::dr::PropertyPanel::staticMetaObject.className())),
-             qPrintable(QString::fromLatin1(weld::ReviewPage::staticMetaObject.className())),
-             qPrintable(QString::fromLatin1(
-                 weld::dr::ImageCanvas::staticMetaObject.className())));
-
-    // 繁体也验一条，确认 OpenCC 那条链路也通了。
-    AppLanguage::setCurrent(QStringLiteral("zh-TW"));
-    QVERIFY(AppLanguage::install(*qApp));
-    QCOMPARE(QCoreApplication::translate("ToolBarBuilder", "框选区域"), QStringLiteral("框選區域"));
-
-    // 收尾：把翻译器摘掉，别影响同一进程里后面的用例。
-    AppLanguage::setCurrent(QStringLiteral("zh-CN"));
-    AppLanguage::install(*qApp);
-    QCOMPARE(QCoreApplication::translate("ToolBarBuilder", "框选区域"), QStringLiteral("框选区域"));
-}
-
-void ToolSystemTest::missingCatalogKeepsChineseInsteadOfFailing() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    SettingsSandbox sandbox(dir.path());
-
-    // zh-CN 是源语言，本来就不该装翻译器 —— 返回 false 是**预期**，不是错误。
-    AppLanguage::setCurrent(QStringLiteral("zh-CN"));
-    QVERIFY(!AppLanguage::install(*qApp));
-    // 不装翻译器时 Qt 直接用源码里的中文原文。
-    QCOMPARE(QCoreApplication::translate("ToolBarBuilder", "框选区域"), QStringLiteral("框选区域"));
-}
-
 // -- 界面偏好持久化（M7）----------------------------------------------------
 
 void ToolSystemTest::uiSettingsDefaultsAreSane() {
@@ -941,6 +909,50 @@ void ToolSystemTest::uiSettingsRejectsIllegalSpacing() {
     settings.sync();
     QVERIFY2(UiSettings::defaultPixelSpacing() > 0.0,
              "设置文件里被写成负数，读出来还是负数");
+}
+
+void ToolSystemTest::zoomStepPercentRoundTrip() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    SettingsSandbox sandbox(dir.path());
+
+    // 默认 15%（老值是每格 0.15%，滚半天看不出变化）。
+    QCOMPARE(UiSettings::zoomStepPercent(), 15);
+    UiSettings::setZoomStepPercent(40);
+    QCOMPARE(UiSettings::zoomStepPercent(), 40);
+
+    // 非法值不写 —— 太小用户会觉得「滚了没反应」，太大一格冲到底。
+    UiSettings::setZoomStepPercent(1);
+    QCOMPARE(UiSettings::zoomStepPercent(), 40);
+    UiSettings::setZoomStepPercent(1000);
+    QCOMPARE(UiSettings::zoomStepPercent(), 40);
+}
+
+void ToolSystemTest::configuredDataDirIsPersistedAndUsedByCreate() {
+    QTemporaryDir sandboxDir;
+    QTemporaryDir dataDir;
+    QVERIFY(sandboxDir.isValid());
+    QVERIFY(dataDir.isValid());
+
+    {
+        SettingsSandbox sandbox(sandboxDir.path());
+        AppPaths::setConfiguredDataDir(dataDir.path());
+        QCOMPARE(AppPaths::configuredDataDir(), QDir(dataDir.path()).absolutePath());
+    }
+    {
+        SettingsSandbox sandbox(sandboxDir.path());
+        // 显式 --data-dir 为空时，create() 应读取已配置的数据目录。
+        const AppPaths paths = AppPaths::create();
+        QCOMPARE(QDir(paths.dataDir).absolutePath(), QDir(dataDir.path()).absolutePath());
+        QVERIFY(QDir(paths.imagesDir()).exists());
+
+        // 清掉，别留给同进程的其它用例。
+        AppPaths::setConfiguredDataDir(QString());
+    }
+    {
+        SettingsSandbox sandbox(sandboxDir.path());
+        QVERIFY2(AppPaths::configuredDataDir().isEmpty(), "清除后不该还留着旧值");
+    }
 }
 
 // -- 对话框 ---------------------------------------------------------------

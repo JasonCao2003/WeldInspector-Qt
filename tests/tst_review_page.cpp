@@ -9,10 +9,13 @@
 #include <QAction>
 #include <QFileInfo>
 #include <QActionGroup>
+#include <QImage>
 #include <QSplitter>
 #include <QPushButton>
 #include <QToolBar>
 #include <QPainter>
+#include <QTableWidget>
+#include <QUndoStack>
 #include <QVBoxLayout>
 
 #include "app/paths.h"
@@ -22,9 +25,9 @@
 #include "dr/ui/ImageCanvas.h"
 #include "dr/ui/PropertyPanel.h"
 #include "ui/main_window.h"
-#include "app/language.h"
 #include "ui/pages/detection_page.h"
 #include "ui/pages/review_page.h"
+#include "ui/review/DefectPanel.h"
 
 using namespace weld;
 
@@ -42,14 +45,21 @@ private slots:
     void emptyPageShowsNoCrashes();
     void saveScreenshotForManualReview();
     void saveEmptyStateScreenshot();
-    void englishLanguageActuallyRendersEnglish();
-    void resizingBoxOnCanvasIsPersistedWithItsOwnReason();
+    void resizingBoxStagesThenConfirmPersists();
+    void undoRedoRestoresDefectBox();
+    void discardChangesRevertsStaged();
+    void viewOpsAreUndoable();
+    void defaultToolIsPanAndSingleActive();
+    void classFilterAndHideAffectOverlays();
+    void duplicateDefectAddsRow();
 
 };
 
 void ReviewPageTest::toolBarsAreInLayoutAndVisible() {
     // ⚠️ 用真实的 MainWindow：ReviewPage 通过 owner->db()/repo() 取数据层。
-    AppPaths paths = AppPaths::create();
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppPaths paths = AppPaths::create(tmp.path());
     paths.ensure();
     Database db(paths.dbPath);
     db.initSchema();
@@ -84,7 +94,9 @@ void ReviewPageTest::toolBarsAreInLayoutAndVisible() {
 }
 
 void ReviewPageTest::toolBarOrderPrecedesThreeColumns() {
-    AppPaths paths = AppPaths::create();
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppPaths paths = AppPaths::create(tmp.path());
     paths.ensure();
     Database db(paths.dbPath);
     db.initSchema();
@@ -108,7 +120,9 @@ void ReviewPageTest::toolBarOrderPrecedesThreeColumns() {
 }
 
 void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
-    AppPaths paths = AppPaths::create();
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppPaths paths = AppPaths::create(tmp.path());
     paths.ensure();
     Database db(paths.dbPath);
     db.initSchema();
@@ -142,10 +156,11 @@ void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
     // 把「框选区域」取消掉，而直尺自己并不会被取消，两次点击才回得来。
     QVERIFY(actions.tool.ruler != nullptr);
     QVERIFY(bars.at(0)->actions().contains(actions.tool.ruler));
-    QVERIFY2(!actions.toolGroup->actions().contains(actions.tool.ruler),
-             "直尺是开关，不该进互斥的模式组");
+    // 三个工具同在一个互斥组：拖动 / 框选 / 直尺，一次只一个功能。
+    QVERIFY2(actions.toolGroup->actions().contains(actions.tool.ruler),
+             "直尺应与拖动 / 框选互斥");
 
-    // 画布模式的工具：2 项，全部进互斥组。
+    // 画布操作：3 项，全部进互斥组。
     int toolCount = 0;
     for (QAction* action : actions.toolGroup->actions()) {
         QVERIFY2(action != nullptr, "画布操作有动作未创建");
@@ -155,8 +170,7 @@ void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
         QVERIFY2(!action->statusTip().isEmpty(), "动作必须有 StatusTip");
         ++toolCount;
     }
-    // 画布操作共 3 项 = 2 个模式工具（在互斥组里）+ 直尺（开关）。
-    QCOMPARE(toolCount + 1, page->actions().tool.count());
+    QCOMPARE(toolCount, page->actions().tool.count());
 
     // ⚠️ 每个动作必须有图标，否则工具栏上是空白按钮 ——
     //    用户会以为程序没加载完。
@@ -173,7 +187,9 @@ void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
 }
 
 void ReviewPageTest::columnsFollowSpecifiedOrder() {
-    AppPaths paths = AppPaths::create();
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppPaths paths = AppPaths::create(tmp.path());
     paths.ensure();
     Database db(paths.dbPath);
     db.initSchema();
@@ -204,7 +220,9 @@ void ReviewPageTest::columnsFollowSpecifiedOrder() {
 
 void ReviewPageTest::directNavigationShowsNothing() {
     // 直接点导航进「人工复核」→ 什么都不显示。
-    AppPaths paths = AppPaths::create();
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppPaths paths = AppPaths::create(tmp.path());
     paths.ensure();
     Database db(paths.dbPath);
     db.initSchema();
@@ -248,7 +266,9 @@ void ReviewPageTest::jumpingWithImageLoadsThatImage() {
     // ⚠️ 这条与上一条是**一对**：跳转也走 gotoPage → onPageChanged，
     //    如果两条路径不区分，跳进来会立刻被当成「直接打开」清空 ——
     //    表现是「点了复核但一片空白」。只测其中一条都会漏。
-    AppPaths paths = AppPaths::create();
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppPaths paths = AppPaths::create(tmp.path());
     paths.ensure();
     Database db(paths.dbPath);
     db.initSchema();
@@ -332,51 +352,7 @@ void ReviewPageTest::exportHasASingleEntryPoint() {
              "这条用例的前提是人工复核里没有影像");
 }
 
-void ReviewPageTest::englishLanguageActuallyRendersEnglish() {
-    // ⚠️ 这条是**端到端**的：前几条只验了 .ts/.qm 在磁盘上、translate()
-    //    能查出译文。真正要证明的是「界面上的字确实变了」—— 而
-    //    translate() 能查出来、控件却因为 context 不匹配显示中文，
-    //    是完全可能的（ToolBarBuilder 就踩过一次）。
-    const QString previous = AppLanguage::current();
-    AppLanguage::setCurrent(QStringLiteral("en"));
-    QVERIFY(AppLanguage::install(*qApp));
-
-    AppPaths paths = AppPaths::create();
-    paths.ensure();
-    Database db(paths.dbPath);
-    db.initSchema();
-    Repository repo(db, paths.dataDir);
-
-    {
-        MainWindow window(paths, db, repo);
-        window.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
-        window.gotoPage(kPageReview);
-        QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
-
-        ReviewPage* page = window.reviewPage();
-        QVERIFY(page != nullptr);
-
-        // 工具栏动作的文案会进 ToolTip / 状态栏，是用户能看到的。
-        const dr::ToolBarBuilder::Actions& actions = page->actions();
-        QCOMPARE(actions.tool.reviewBox->text(), QStringLiteral("Draw Box"));
-        QCOMPARE(actions.view.fitInView->text(), QStringLiteral("Fit to Window"));
-        QCOMPARE(actions.view.saveAs->text(), QStringLiteral("Save As"));
-        QCOMPARE(actions.tool.ruler->text(), QStringLiteral("Ruler"));
-
-        // 属性面板的页签也必须跟着变 —— 它是 review() 之外最容易漏的一处。
-        QVERIFY2(page->propertyPanel() != nullptr, "属性面板为空");
-
-        // 存一张英文界面的截图，作为「多语言真的生效了」的可核验凭据。
-        window.grab().save(QStringLiteral("review_page_en.png"));
-    }
-
-    // 还原语言，别把后面的用例带偏。
-    AppLanguage::setCurrent(previous);
-    AppLanguage::install(*qApp);
-}
-
-void ReviewPageTest::resizingBoxOnCanvasIsPersistedWithItsOwnReason() {
+void ReviewPageTest::resizingBoxStagesThenConfirmPersists() {
     // 端到端：在画布上拖把手改框的大小 → 落库 → 变更历史里记的是
     // 「调整框大小」而不是「校正框位置」。
     //
@@ -442,6 +418,9 @@ void ReviewPageTest::resizingBoxOnCanvasIsPersistedWithItsOwnReason() {
     const QVector<QVariantMap> before = repo.listDefects(imageId, false);
     QCOMPARE(before.size(), 1);
 
+    // 进入复核页默认是「拖动画布」；要拖框必须切到「框选区域」。
+    page->actions().tool.reviewBox->trigger();
+
     // 抓右下角往外拖。坐标走图像坐标 → 视图坐标的换算。
     const auto send = [canvas](QEvent::Type type, const QPointF& scenePos,
                                Qt::MouseButton button, Qt::MouseButtons buttons) {
@@ -454,6 +433,23 @@ void ReviewPageTest::resizingBoxOnCanvasIsPersistedWithItsOwnReason() {
     send(QEvent::MouseButtonRelease, QPointF(260, 240), Qt::LeftButton, Qt::NoButton);
     QCoreApplication::processEvents();
 
+    // ⚠️ 新模型：拖动只改**内存暂存**，数据库不动。
+    const QVector<QVariantMap> stillOld = repo.listDefects(imageId, false);
+    QCOMPARE(stillOld.size(), 1);
+    QCOMPARE(stillOld.first().value(QStringLiteral("x_max")).toDouble(), 200.0);
+
+    DefectPanel* panel = page->defectPanel();
+    QVERIFY(panel != nullptr);
+    QVERIFY2(panel->hasPendingChanges(), "拖动后应有未确认改动");
+    // 暂存里右下角动了、左上角没动。
+    const QVariantMap staged = panel->defects().first();
+    QVERIFY(std::abs(staged.value(QStringLiteral("x_max")).toDouble() - 200.0) > 5.0);
+    QCOMPARE(staged.value(QStringLiteral("x_min")).toDouble(), 100.0);
+
+    // 确认后写库。
+    panel->confirmChanges();
+    QVERIFY(!panel->hasPendingChanges());
+
     const QVector<QVariantMap> after = repo.listDefects(imageId, false);
     QCOMPARE(after.size(), 1);
     const double newRight = after.first().value(QStringLiteral("x_max")).toDouble();
@@ -463,28 +459,28 @@ void ReviewPageTest::resizingBoxOnCanvasIsPersistedWithItsOwnReason() {
              qPrintable(QStringLiteral("右下角没被拖动：x_max 仍是 %1").arg(newRight)));
     QVERIFY2(std::abs(newBottom - 180.0) > 5.0,
              qPrintable(QStringLiteral("右下角没被拖动：y_max 仍是 %1").arg(newBottom)));
-    // 左上角必须纹丝不动。
     QCOMPARE(after.first().value(QStringLiteral("x_min")).toDouble(), 100.0);
     QCOMPARE(after.first().value(QStringLiteral("y_min")).toDouble(), 100.0);
 
-    // 变更历史里要能区分「移动」与「缩放」。
+    // 审计链仍在：确认写库时留下 BOUND 变更记录。
     const QVector<QVariantMap> history =
         repo.listChangelog(after.first().value(QStringLiteral("result_id")).toLongLong());
-    QVERIFY2(!history.isEmpty(), "缩放没有写进变更历史");
-    bool foundResizeReason = false;
+    QVERIFY2(!history.isEmpty(), "确认写库没有留下变更记录");
+    bool foundBound = false;
     for (const QVariantMap& entry : history) {
-        if (entry.value(QStringLiteral("reason")).toString().contains(
-                QStringLiteral("调整框大小"))) {
-            foundResizeReason = true;
+        if (entry.value(QStringLiteral("change_type")).toString() ==
+            QStringLiteral("BOUND")) {
+            foundBound = true;
             break;
         }
     }
-    QVERIFY2(foundResizeReason,
-             "变更历史里记的不是「调整框大小」—— 移动与缩放被记成了同一个动作");
+    QVERIFY2(foundBound, "变更历史里没有「改框」记录");
 }
 
 void ReviewPageTest::emptyPageShowsNoCrashes() {
-    AppPaths paths = AppPaths::create();
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    AppPaths paths = AppPaths::create(tmp.path());
     paths.ensure();
     Database db(paths.dbPath);
     db.initSchema();
@@ -611,6 +607,325 @@ void ReviewPageTest::saveScreenshotForManualReview() {
     const QString path = QStringLiteral("review_page.png");
     QVERIFY2(window.grab().save(path), qPrintable(QStringLiteral("截图保存失败：%1").arg(path)));
     qInfo("人工复核截图已保存到：%1", QFileInfo(path).absoluteFilePath().toUtf8().constData());
+}
+
+namespace {
+
+/// 造一张可解码的图 + 一条缺陷，返回 imageId（0 = 失败）。
+qint64 seedReviewImage(const AppPaths& paths, Repository& repo) {
+    QImage film(400, 300, QImage::Format_Grayscale16);
+    for (int y = 0; y < 300; ++y) {
+        quint16* line = reinterpret_cast<quint16*>(film.scanLine(y));
+        for (int x = 0; x < 400; ++x) line[x] = quint16(1000 + (x * 40 + y * 60) % 50000);
+    }
+    const QString absolute =
+        QDir(paths.dataDir).filePath(QStringLiteral("images/review_case.png"));
+    QDir().mkpath(QFileInfo(absolute).absolutePath());
+    if (!film.save(absolute, "PNG")) return 0;
+
+    NewImage params;
+    params.fileName = QStringLiteral("review_case.png");
+    params.filePath = QStringLiteral("images/review_case.png");
+    params.fileFormat = QStringLiteral("IMAGE");
+    params.width = 400;
+    params.height = 300;
+    params.imageType = QStringLiteral("X-RAY");
+    const qint64 imageId = repo.createImage(params);
+    if (imageId <= 0) return 0;
+
+    DefectBox box;
+    box.xMin = 100.0;
+    box.yMin = 100.0;
+    box.xMax = 200.0;
+    box.yMax = 180.0;
+    repo.addManualDefect(imageId, QStringLiteral("气孔"), box, {}, {}, {},
+                         QStringLiteral("测试"), QStringLiteral("tester"));
+    return imageId;
+}
+
+}  // namespace
+
+void ReviewPageTest::undoRedoRestoresDefectBox() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AppPaths paths = AppPaths::create(dir.path());
+    paths.ensure();
+    Database db(paths.dbPath);
+    db.initSchema();
+    Repository repo(db, paths.dataDir);
+    const qint64 imageId = seedReviewImage(paths, repo);
+    QVERIFY(imageId > 0);
+    const qint64 defectId =
+        repo.listDefects(imageId, true).first().value(QStringLiteral("result_id")).toLongLong();
+    QVERIFY(defectId > 0);
+
+    MainWindow window(paths, db, repo);
+    ReviewPage* page = window.reviewPage();
+    QVERIFY(page != nullptr);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
+    window.gotoPage(kPageReview);
+    page->loadImage(imageId);
+    QTRY_VERIFY_WITH_TIMEOUT(page->canvas()->hasImage(), 10000);
+
+    DefectPanel* panel = page->defectPanel();
+    QVERIFY(panel != nullptr);
+    QUndoStack* stack = panel->undoStack();
+    QVERIFY(stack != nullptr);
+    QVERIFY(!stack->canUndo());
+
+    dr::DefectOverlay moved;
+    moved.cornerA = QPointF(130, 120);
+    moved.cornerB = QPointF(230, 200);
+    QVERIFY(panel->moveDefect(0, moved, QStringLiteral("测试移动")));
+    QVERIFY(stack->canUndo());
+    QVERIFY(panel->hasPendingChanges());
+    // ⚠️ 只暂存，库里不动。
+    QCOMPARE(repo.getDefect(defectId).value(QStringLiteral("x_min")).toDouble(), 100.0);
+
+    // 撤销 / 重做都在内存里。
+    stack->undo();
+    QVERIFY(!panel->hasPendingChanges());
+    QCOMPARE(panel->defects().first().value(QStringLiteral("x_min")).toDouble(), 100.0);
+    stack->redo();
+    QVERIFY(panel->hasPendingChanges());
+    QCOMPARE(panel->defects().first().value(QStringLiteral("x_min")).toDouble(), 130.0);
+
+    // 确认 → 写库，清空撤销栈（确认后不能再撤销）。
+    panel->confirmChanges();
+    QCOMPARE(repo.getDefect(defectId).value(QStringLiteral("x_min")).toDouble(), 130.0);
+    QVERIFY(!panel->hasPendingChanges());
+    QVERIFY2(!stack->canUndo(), "确认后不该还能撤销");
+    QVERIFY(!stack->canRedo());
+}
+
+void ReviewPageTest::discardChangesRevertsStaged() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AppPaths paths = AppPaths::create(dir.path());
+    paths.ensure();
+    Database db(paths.dbPath);
+    db.initSchema();
+    Repository repo(db, paths.dataDir);
+    const qint64 imageId = seedReviewImage(paths, repo);
+    QVERIFY(imageId > 0);
+    const qint64 defectId =
+        repo.listDefects(imageId, true).first().value(QStringLiteral("result_id")).toLongLong();
+
+    MainWindow window(paths, db, repo);
+    ReviewPage* page = window.reviewPage();
+    QVERIFY(page != nullptr);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
+    window.gotoPage(kPageReview);
+    page->loadImage(imageId);
+    QTRY_VERIFY_WITH_TIMEOUT(page->canvas()->hasImage(), 10000);
+
+    DefectPanel* panel = page->defectPanel();
+    QVERIFY(panel != nullptr);
+
+    dr::DefectOverlay moved;
+    moved.cornerA = QPointF(130, 120);
+    moved.cornerB = QPointF(230, 200);
+    QVERIFY(panel->moveDefect(0, moved, QStringLiteral("测试移动")));
+    QVERIFY(panel->hasPendingChanges());
+    QCOMPARE(panel->defects().first().value(QStringLiteral("x_min")).toDouble(), 130.0);
+
+    // 放弃 → 回到基线，库里也没动过。
+    panel->discardChanges();
+    QVERIFY(!panel->hasPendingChanges());
+    QCOMPARE(panel->defects().first().value(QStringLiteral("x_min")).toDouble(), 100.0);
+    QCOMPARE(repo.getDefect(defectId).value(QStringLiteral("x_min")).toDouble(), 100.0);
+}
+
+void ReviewPageTest::viewOpsAreUndoable() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AppPaths paths = AppPaths::create(dir.path());
+    paths.ensure();
+    Database db(paths.dbPath);
+    db.initSchema();
+    Repository repo(db, paths.dataDir);
+    const qint64 imageId = seedReviewImage(paths, repo);
+    QVERIFY(imageId > 0);
+
+    MainWindow window(paths, db, repo);
+    ReviewPage* page = window.reviewPage();
+    QVERIFY(page != nullptr);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
+    window.gotoPage(kPageReview);
+    page->loadImage(imageId);
+    QTRY_VERIFY_WITH_TIMEOUT(page->canvas()->hasImage(), 10000);
+
+    dr::ImageCanvas* canvas = page->canvas();
+    DefectPanel* panel = page->defectPanel();
+    QVERIFY(panel != nullptr);
+    QUndoStack* stack = panel->undoStack();
+    QVERIFY(stack != nullptr);
+
+    // 旋转可撤销。
+    QCOMPARE(canvas->quarterTurns(), 0);
+    page->actions().view.rotateCw->trigger();
+    QCOMPARE(canvas->quarterTurns(), 1);
+    QVERIFY(stack->canUndo());
+    stack->undo();
+    QCOMPARE(canvas->quarterTurns(), 0);
+    stack->redo();
+    QCOMPARE(canvas->quarterTurns(), 1);
+
+    // 对比度（增加对比度 = 减小窗宽 W）可撤销。
+    const int wwBefore = canvas->windowWidth();
+    page->actions().view.increaseContrast->trigger();
+    QVERIFY(canvas->windowWidth() < wwBefore);
+    stack->undo();
+    QCOMPARE(canvas->windowWidth(), wwBefore);
+
+    // 反相可撤销。
+    const bool invertedBefore = canvas->isInverted();
+    page->actions().view.invert->trigger();
+    QVERIFY(canvas->isInverted() != invertedBefore);
+    stack->undo();
+    QCOMPARE(canvas->isInverted(), invertedBefore);
+}
+
+void ReviewPageTest::defaultToolIsPanAndSingleActive() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AppPaths paths = AppPaths::create(dir.path());
+    paths.ensure();
+    Database db(paths.dbPath);
+    db.initSchema();
+    Repository repo(db, paths.dataDir);
+    const qint64 imageId = seedReviewImage(paths, repo);
+    QVERIFY(imageId > 0);
+
+    MainWindow window(paths, db, repo);
+    ReviewPage* page = window.reviewPage();
+    QVERIFY(page != nullptr);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
+    window.gotoPage(kPageReview);
+    page->loadImage(imageId);
+    QTRY_VERIFY_WITH_TIMEOUT(page->canvas()->hasImage(), 10000);
+
+    const dr::ToolBarBuilder::ToolActions& tool = page->actions().tool;
+
+    // 进入复核页默认「拖动画布」，另外两个未勾选。
+    QVERIFY(tool.pan->isChecked());
+    QVERIFY(!tool.reviewBox->isChecked());
+    QVERIFY(!tool.ruler->isChecked());
+    QCOMPARE(page->canvas()->toolMode(), dr::ImageCanvas::ToolMode::kPan);
+
+    // 切「框选区域」→ 单选（拖动画布被取消）。
+    tool.reviewBox->trigger();
+    QVERIFY(tool.reviewBox->isChecked());
+    QVERIFY(!tool.pan->isChecked());
+    QCOMPARE(page->canvas()->toolMode(), dr::ImageCanvas::ToolMode::kDraw);
+
+    // 切「直尺」→ 单选（框选被取消），测距开。
+    tool.ruler->trigger();
+    QVERIFY(tool.ruler->isChecked());
+    QVERIFY(!tool.reviewBox->isChecked());
+    QVERIFY(page->canvas()->isMeasureEnabled());
+
+    // 点缺陷列表的某一行 → 三个工具全部取消勾选，进入「选择」态。
+    QTableWidget* table = page->defectPanel()->findChild<QTableWidget*>();
+    QVERIFY(table != nullptr);
+    QVERIFY(table->rowCount() > 0);
+    const QRect cell = table->visualItemRect(table->item(0, 0));
+    QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, cell.center());
+
+    QVERIFY(!tool.pan->isChecked());
+    QVERIFY(!tool.reviewBox->isChecked());
+    QVERIFY(!tool.ruler->isChecked());
+    QCOMPARE(page->canvas()->toolMode(), dr::ImageCanvas::ToolMode::kInspect);
+    QVERIFY(!page->canvas()->isMeasureEnabled());
+}
+
+void ReviewPageTest::classFilterAndHideAffectOverlays() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AppPaths paths = AppPaths::create(dir.path());
+    paths.ensure();
+    Database db(paths.dbPath);
+    db.initSchema();
+    Repository repo(db, paths.dataDir);
+    const qint64 imageId = seedReviewImage(paths, repo);
+    QVERIFY(imageId > 0);
+
+    MainWindow window(paths, db, repo);
+    ReviewPage* page = window.reviewPage();
+    QVERIFY(page != nullptr);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
+    window.gotoPage(kPageReview);
+    page->loadImage(imageId);
+    QTRY_VERIFY_WITH_TIMEOUT(page->canvas()->hasImage(), 10000);
+
+    DefectPanel* panel = page->defectPanel();
+    QVERIFY(panel != nullptr);
+
+    // 过滤到别的类别 → 这条被隐藏。
+    panel->setClassFilter(QStringLiteral("裂纹"));
+    {
+        const QVector<dr::DefectOverlay> overlays = panel->toOverlays(nullptr);
+        QCOMPARE(overlays.size(), 1);
+        QVERIFY2(overlays.first().hidden, "非本类别的框应被隐藏");
+    }
+    panel->setClassFilter(QStringLiteral("气孔"));
+    QVERIFY(!panel->toOverlays(nullptr).first().hidden);
+    panel->setClassFilter(QString());
+
+    // 全局隐藏 / 显示。
+    panel->setOverlaysHidden(true);
+    QVERIFY(panel->toOverlays(nullptr).first().hidden);
+    panel->setOverlaysHidden(false);
+    QVERIFY(!panel->toOverlays(nullptr).first().hidden);
+}
+
+void ReviewPageTest::duplicateDefectAddsRow() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AppPaths paths = AppPaths::create(dir.path());
+    paths.ensure();
+    Database db(paths.dbPath);
+    db.initSchema();
+    Repository repo(db, paths.dataDir);
+    const qint64 imageId = seedReviewImage(paths, repo);
+    QVERIFY(imageId > 0);
+
+    MainWindow window(paths, db, repo);
+    ReviewPage* page = window.reviewPage();
+    QVERIFY(page != nullptr);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window, 2000));
+    window.gotoPage(kPageReview);
+    page->loadImage(imageId);
+    QTRY_VERIFY_WITH_TIMEOUT(page->canvas()->hasImage(), 10000);
+
+    DefectPanel* panel = page->defectPanel();
+    QVERIFY(panel != nullptr);
+    QCOMPARE(repo.listDefects(imageId, false).size(), 1);
+
+    // 复制只暂存：库里仍是 1 条，暂存里 2 条。
+    panel->duplicateDefect(0);
+    QCOMPARE(repo.listDefects(imageId, false).size(), 1);
+    QCOMPARE(panel->defects().size(), 2);
+    QVERIFY(panel->hasPendingChanges());
+
+    // 撤销回 1 条 —— 仍不写库。
+    panel->undoStack()->undo();
+    QCOMPARE(panel->defects().size(), 1);
+    QVERIFY(!panel->hasPendingChanges());
+
+    panel->undoStack()->redo();
+    QCOMPARE(panel->defects().size(), 2);
+
+    // 确认后才真正多一条。
+    panel->confirmChanges();
+    QCOMPARE(repo.listDefects(imageId, false).size(), 2);
+    QVERIFY(!panel->hasPendingChanges());
 }
 
 QTEST_MAIN(ReviewPageTest)

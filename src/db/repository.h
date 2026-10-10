@@ -55,6 +55,8 @@ inline constexpr const char* FINISHED_STATUSES[] = {STATUS_COMPLETED, STATUS_REV
 // -- 缺陷来源 / 状态 --------------------------------------------------------
 inline constexpr const char* SOURCE_AI = "AI";
 inline constexpr const char* SOURCE_MANUAL = "MANUAL";
+/// 复核员在人工复核里改过位置（AI 检出 → 人工校正）。改类别 / 等级**不算**。
+inline constexpr const char* SOURCE_REVIEW = "REVIEW";
 
 inline constexpr const char* DEFECT_ACTIVE = "ACTIVE";
 inline constexpr const char* DEFECT_DELETED = "DELETED";
@@ -146,6 +148,11 @@ inline constexpr std::array<LabelEntry, 3> kRegionLabels = {{
 QString statusLabel(const QString& status);
 QString changeLabel(const QString& changeType);
 QString regionLabel(const QString& regionType);
+
+/// 缺陷来源显示名：AI / 人工 / 复核。认不出的原样返回。
+///
+/// ⚠️ 存储值永远是**稳定代码**（AI / MANUAL / REVIEW），显示名只用于界面。
+QString sourceLabel(const QString& source);
 
 // -- 推理结果 ---------------------------------------------------------------
 

@@ -2,7 +2,6 @@
 //
 // 场景分层（Z 值即绘制顺序，Prompt §3.3）：
 //     0  底图        —— 16bit 经 LUT 映射出来的 8bit QImage
-//     10 标尺 / 评定框
 //     20 标注
 //     30 十字光标
 //
@@ -24,6 +23,7 @@
 
 class QGraphicsPixmapItem;
 class QGraphicsScene;
+class QUndoStack;
 
 namespace weld::dr {
 
@@ -96,6 +96,13 @@ public:
     /// 相对缩放（以 anchor 为不动点；不传则以视口中心为不动点）。
     void zoomBy(double factor, const QPointF& anchorViewPos = {});
 
+    /// 滚轮每格的缩放百分比（15 = 每格 ±15%），钳到 [1, 200]。
+    ///
+    /// 由「设置 → 界面」的「缩放步长」持久化控制。默认 15% —— 老值是
+    /// 1.0015（每格 0.15%），滚半天看不出变化。
+    void setWheelZoomStepPercent(int percent);
+    int wheelZoomStepPercent() const { return wheelZoomStepPercent_; }
+
     /// 自适应窗口：整幅图完整可见，保持宽高比。
     void fitToView();
 
@@ -111,13 +118,10 @@ public:
     /// 显示全图 + W/L 回默认（工具栏「显示全图」）。
     void showWholeImage();
 
-    // -- 间距与标尺 --------------------------------------------------------
+    // -- 间距与显示 --------------------------------------------------------
 
     const PixelSpacing& spacing() const { return spacing_; }
     void setSpacing(const PixelSpacing& spacing);
-
-    void setRulersVisible(bool visible);
-    bool areRulersVisible() const { return rulersVisible_; }
 
     void setCrosshairVisible(bool visible);
     bool isCrosshairVisible() const { return crosshairVisible_; }
@@ -166,6 +170,10 @@ public:
     /// 是否允许拖拽画新框（补录漏检）。关闭时鼠标只用于平移 / W/L。
     void setOverlayDrawEnabled(bool enabled);
     bool isOverlayDrawEnabled() const { return overlayDrawEnabled_; }
+
+    /// 叠加框整体不透明度（0..1）。密集缺陷时调低便于看底图。
+    void setOverlayOpacity(double opacity);
+    double overlayOpacity() const { return overlayOpacity_; }
 
     /// 叠加框数量。
     int overlayCount() const { return static_cast<int>(overlays_.size()); }
@@ -245,6 +253,56 @@ public:
 
     bool isCalibratingSpacing() const { return calibratingSpacing_; }
 
+    // -- 图上测距（直尺）---------------------------------------------------
+    //
+    // 交互：点第一个点 → 移动鼠标实时预览 → 再点第二个点，落一条测距线。
+    // 可累计多条；右键清空。长度用当前像素间距换算成 mm，未标定时显示 px。
+    //
+    // ⚠️ 测距线只画在画布上，**不落库**；换图 / 旋转 / 镜像时清空
+    //    （它们是临时的看图辅助，不是评定数据）。
+
+    /// 开关测距。关闭时取消**进行中**的那条，已完成的保留。
+    void setMeasureEnabled(bool enabled);
+    bool isMeasureEnabled() const { return measureEnabled_; }
+
+    /// 已完成的测距线条数（供状态栏 / 测试）。
+    int measurementCount() const { return measurements_.size(); }
+
+    /// 清空全部测距线（已完成 + 进行中）。会进撤销栈（若已注入）。
+    void clearMeasurements();
+
+    // -- 视图状态快照（撤销 / 重做用）--------------------------------------
+
+    /// 一条测距线（图像坐标）。
+    struct Measurement {
+        QPointF a;
+        QPointF b;
+        bool operator==(const Measurement& other) const { return a == other.a && b == other.b; }
+        bool operator!=(const Measurement& other) const { return !(*this == other); }
+    };
+
+    /// 可撤销的「视图 + 测距」状态。旋转 / 镜像 / 反相 / 窗宽窗位 / 缩放 / 测距线。
+    struct ViewState {
+        int quarterTurns = 0;
+        int mirrorH = 0;
+        int mirrorV = 0;
+        bool inverted = false;
+        int windowWidth = 0;
+        int windowLevel = 0;
+        double zoom = 1.0;
+        QVector<Measurement> measurements;
+
+        bool operator==(const ViewState& other) const;
+        bool operator!=(const ViewState& other) const { return !(*this == other); }
+    };
+
+    /// 抓当前视图状态。
+    ViewState captureViewState() const;
+    /// 恢复到某个视图状态（不产生新的撤销条目）。
+    void restoreViewState(const ViewState& state);
+
+    /// 注入撤销栈：测距落线 / 清空会自动进栈。
+    void setUndoStack(QUndoStack* stack) { undoStack_ = stack; }
 
     // -- 坐标换算 ----------------------------------------------------------
 
@@ -296,11 +354,26 @@ signals:
     /// 标定被取消（Esc，或画布失去影像）。
     void spacingCalibrationCancelled();
 
+    /// 完成一条测距线。参数是**像素长度**；mm 由上层按当前间距换算
+    /// （画布内部画标签时已经自己算过一次）。
+    void measurementAdded(double pixelLength);
+
     /// 几何变换（旋转 / 镜像）改变了叠加框坐标。
     ///
     /// 由 ImageCanvas 内部在变换完成后发出 —— **数据层必须跟着搬**，
     /// 否则下次 setDefectOverlays() 会把旧坐标再映射一次，框就飞了。
     void overlaysTransformed(int quarterTurns, bool flipHorizontal, bool flipVertical);
+
+    /// 选中框上按了 Delete / Backspace（请求软删）。
+    void overlayDeleteRequested(int index);
+
+    /// 选中框上按了 Ctrl+D（请求复制一条）。
+    void overlayDuplicateRequested(int index);
+
+    /// 请求撤销 / 重做（Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z）—— 由页面接到
+    /// 缺陷面板的撤销栈。放在画布里发信号，是因为画布拿着焦点、能稳定收到按键。
+    void undoRequested();
+    void redoRequested();
 
 protected:
     void drawForeground(QPainter* painter, const QRectF& rect) override;
@@ -376,6 +449,11 @@ private:
     /// 画标定线与实时像素长度。
     void drawCalibrationOverlay(QPainter* painter);
 
+    /// 落一条测距线（第二点已确定）。
+    void finishMeasurement();
+    /// 画已完成 / 进行中的测距线与长度标签。
+    void drawMeasurements(QPainter* painter);
+
     QGraphicsScene* scene_ = nullptr;
     QGraphicsPixmapItem* imageItem_ = nullptr;
 
@@ -393,9 +471,12 @@ private:
     QPixmap pixmap_;
 
     double zoom_ = 1.0;
+
+    /// 滚轮每格的缩放百分比（见 setWheelZoomStepPercent）。
+    int wheelZoomStepPercent_ = 15;
+
     bool crosshairVisible_ = true;
     QString emptyHint_;
-    bool rulersVisible_ = false;
     bool inverted_ = false;
 
     /// 累计旋转量（90° 的倍数，顺时针为正），范围 [0, 4)。
@@ -414,6 +495,13 @@ private:
 
     bool fittingAfterResize_ = false;
 
+    /// 「当前处于自动适配状态」——fitToView() 置真，用户/程序显式 setZoom() 置假。
+    ///
+    /// ⚠️ 窗口尺寸变化时**只**在自动适配状态下才重适配。之前用的是「当前
+    ///    缩放与 fit 差 >5% 就重适配」，方向反了：放大后（差得远）反而被拽回
+    ///    fit，而 fit 状态（差得近）却不重排 —— 表现为「只能缩小、不能放大」。
+    bool autoFit_ = true;
+
     // -- 叠加框 ------------------------------------------------------------
 
     /// 数据层的叠加框（**未**按变换映射，存的是原始图像坐标）。
@@ -422,15 +510,19 @@ private:
     int selectedOverlay_ = -1;
     bool overlayDrawEnabled_ = false;
 
-    /// 跨 item 的标签避让上下文。每帧绘制前 reset()。
-    OverlayLabelContext overlayLabels_;
+    /// 叠加框整体不透明度（0..1）。见 setOverlayOpacity。
+    double overlayOpacity_ = 1.0;
 
     ToolMode toolMode_ = ToolMode::kDraw;
 
     /// 鼠标交互状态。
     /// dragging: 正在平移画布 / 画框 / 移动叠加框。
     bool dragging_ = false;
-    bool panning_ = false;             ///< 中键 / 空格拖拽平移
+    bool panning_ = false;             ///< 中键 / 空格 / 拖动画布工具
+    /// 平移起点的视口坐标 + 起始滚动条值（拖拽平移用）。
+    QPointF panStartViewPos_;
+    int panStartH_ = 0;
+    int panStartV_ = 0;
     bool drawingOverlay_ = false;      ///< 拖拽画新框
     bool movingOverlay_ = false;       ///< 拖拽移动已有框
     QPointF dragStartImage_;           ///< 拖拽起点（图像坐标）
@@ -451,6 +543,17 @@ private:
     QPointF spacingStartImage_;   ///< 标定线起点（图像坐标）
     QPointF spacingEndImage_;     ///< 标定线终点（图像坐标）
     bool draggingSpacing_ = false;
+
+    // -- 图上测距 ----------------------------------------------------------
+    // ⚠️ Measurement 见公开段（ViewState 要用）。
+    bool measureEnabled_ = false;
+    bool measuring_ = false;  ///< 已点下第一点，等待第二点
+    QPointF measureStartImage_;
+    QPointF measureCurrentImage_;
+    QVector<Measurement> measurements_;
+
+    /// 注入的撤销栈（测距落线 / 清空进栈）。非拥有。
+    QUndoStack* undoStack_ = nullptr;
 };
 
 }  // namespace weld::dr

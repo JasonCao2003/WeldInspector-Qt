@@ -1,30 +1,18 @@
-// 右侧属性面板：QTabWidget 三个页签（Prompt §3.4）。
+// 右侧属性面板：一个 QTabWidget 容器，只承载**上层注入**的页签。
 //
-//   1. 评片信息 —— 标准下拉 / 合格·不合格单选 / 两个计数区
-//   2. 图片工具 —— 图像尺寸、位深、像素间距、当前 W/L、黑度读数、标注列表
-//   3. 设置     —— 主题、语言、默认像素间距、十字光标、同步标尺、快捷键
-//
-// ⚠️ 「评片信息」页的**标准下拉与「评片说明」对话框双向绑定**：
-//    对话框改了标准，这里要跟着变；这里改了，对话框打开时也要是新的。
-//    绑定关系由 MainWindow 中转（两边都只发信号、不直接持有对方）。
+// ⚠️ 原本内置三页签（评片信息 / 图片工具 / 设置）。已移除 ——
+//    人工复核的右栏只保留「缺陷列表 + 质量等级」（由 DefectPanel 提供）；
+//    语言设置移到左侧「设置」页（SettingsPage）。DR 子系统因此回到
+//    「只提供插槽、不认识数据库/应用设置」的定位。
 #pragma once
 
 #include <QWidget>
 
-#include "dr/core/ImageData.h"
-#include "dr/core/PixelSpacing.h"
-
-class QCheckBox;
-class QComboBox;
-class QDoubleSpinBox;
-class QGroupBox;
-class QLabel;
-class QRadioButton;
 class QTabWidget;
 
 namespace weld::dr {
 
-/// 右侧三页签属性面板。
+/// 右侧属性面板（外部页签容器）。
 class PropertyPanel : public QWidget {
     Q_OBJECT
 
@@ -49,104 +37,14 @@ public:
     /// 当前页签下标。
     int currentTab() const;
 
-    /// 外部页签个数（不含内置的 3 个）。
+    /// 外部页签个数（不含内置页签 —— 内置页签已全部移除）。
     int externalTabCount() const { return externalTabCount_; }
-
-    // -- 评片信息 ----------------------------------------------------------
-
-    /// 选中的评片标准（如 "NB/T 47013.2-2015"）。
-    QString standard() const;
-
-    /// 全部候选标准。「评片说明」对话框从同源取列表 ——
-    /// 两处各写一份候选表，改了一处另一处就悄悄对不上了。
-    QStringList standards() const;
-    void setStandard(const QString& standard);
-
-    /// 结论：true = 合格，false = 不合格。
-    bool isQualified() const;
-    void setQualified(bool qualified);
-
-    /// 缺陷标记数（截图里的第一个计数）。
-    void setDefectCount(int count);
-
-    /// 不合项数（截图里的第二个计数）。
-    void setNonConformCount(int count);
-
-    // -- 图片工具 ----------------------------------------------------------
-
-    /// 用影像刷新「图片工具」页。
-    void setImage(const ImageData* image);
-
-    /// 更新当前 W/L 读数。
-    void setWindowLevel(int windowWidth, int windowLevel);
-
-    /// 更新黑度读数（未测量时给提示文案）。
-    /// 显示黑度的前提条件状态（「间距已标定」/「间距未标定」）。
-    ///
-    /// 名字保留 DensityReading 以免动到调用点；但**它不再是读数** ——
-    /// 电子黑度计工具已移除，这里只报告黑度还能不能算。
-    void setDensityReading(const QString& text);
-
-    // -- 设置 --------------------------------------------------------------
-
-    // ⚠️ 这里原本还有：
-    //      * 「深色主题」勾选框 —— 掉了没反应（无接收者、不持久化，
-    //        而启动时无条件 installDark）
-    //      * 「标注列表」+ 选中信号 —— 与右栏缺陷表是同一份数据，
-    //        且全项目只有一处调用、传的还是空表
-    //    两者都已删除，说明见 PropertyPanel.cpp。
-
-    /// 语言代码："zh-TW" / "zh-CN" / "en"。
-    QString language() const;
-    void setLanguage(const QString& language);
-
-    double defaultPixelSpacing() const;
-    void setDefaultPixelSpacing(double millimeters);
-
-    bool isCrosshairVisible() const;
-    void setCrosshairVisible(bool visible);
-
-    bool isRulerSyncEnabled() const;
-    void setRulerSyncEnabled(bool enabled);
-
-signals:
-    void standardChanged(const QString& standard);
-    void qualifiedChanged(bool qualified);
-    void languageChanged(const QString& language);
-    void defaultPixelSpacingChanged(double millimeters);
-    void crosshairVisibleChanged(bool visible);
-    void rulerSyncChanged(bool enabled);
 
 private:
     void buildUi();
-    QWidget* buildReviewTab();
-    QWidget* buildImageTab();
-    QWidget* buildSettingsTab();
-    /// 建立一个「标题 + 大号数字」的计数区（截图里的 `1` 与 `0`）。
-    QGroupBox* buildCounterBox(const QString& title, QLabel** valueLabel);
 
     QTabWidget* tabs_ = nullptr;
     int externalTabCount_ = 0;
-
-    // 评片信息
-    QComboBox* comboStandard_ = nullptr;
-    QRadioButton* radioQualified_ = nullptr;
-    QRadioButton* radioUnqualified_ = nullptr;
-    QLabel* labelDefectCount_ = nullptr;
-    QLabel* labelNonConformCount_ = nullptr;
-
-    // 图片工具
-    QLabel* labelSize_ = nullptr;
-    QLabel* labelBitDepth_ = nullptr;
-    QLabel* labelSpacing_ = nullptr;
-    QLabel* labelWindowLevel_ = nullptr;
-    QLabel* labelDensity_ = nullptr;
-
-    // 设置
-    QComboBox* comboLanguage_ = nullptr;
-    QDoubleSpinBox* spinSpacing_ = nullptr;
-    QCheckBox* checkCrosshair_ = nullptr;
-    QCheckBox* checkRuler_ = nullptr;
 };
 
 }  // namespace weld::dr

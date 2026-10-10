@@ -75,15 +75,15 @@ bool PixelSpacing::operator==(const PixelSpacing& other) const {
 QString pixelSpacingSourceName(PixelSpacing::Source source) {
     switch (source) {
         case PixelSpacing::Source::kProjectFile:
-            return QCoreApplication::translate("dr", "项目文件");
+            return QStringLiteral("项目文件");
         case PixelSpacing::Source::kDicomTag:
-            return QCoreApplication::translate("dr", "DICOM 标签");
+            return QStringLiteral("DICOM 标签");
         case PixelSpacing::Source::kManual:
-            return QCoreApplication::translate("dr", "手动校正");
+            return QStringLiteral("手动校正");
         case PixelSpacing::Source::kDefault:
             break;
     }
-    return QCoreApplication::translate("dr", "默认值（未标定）");
+    return QStringLiteral("默认值（未标定）");
 }
 
 }  // namespace weld::dr

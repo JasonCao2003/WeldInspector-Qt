@@ -20,7 +20,6 @@
 #include "app/cli.h"
 #include "app/config.h"
 #include "app/logging.h"
-#include "app/language.h"
 #include "app/paths.h"
 #include "core/decode.h"
 #include "core/infer.h"
@@ -286,11 +285,6 @@ int run(int argc, char** argv) {
     ensureCjkFont(&app);
     app.setApplicationName(kAppName);
     app.setApplicationVersion(QString::fromLatin1(kAppVersion));
-
-    // ⚠️ 装翻译器必须在**建任何控件之前**：Qt 的翻译是在控件构造时
-    //    通过 tr() 查表的，控件建好之后再装，已经建出来的文案不会回溯。
-    //    这一步同时决定了 QMessageBox 按钮等 Qt 自带控件的语言。
-    AppLanguage::install(app);
 
     AppContext context = openDatabase(paths);
     if (!context.ok()) {

@@ -1,23 +1,24 @@
-// 复核操作面板（属性面板「缺陷复核」页签的内容）。
+// 复核面板（属性面板「缺陷复核」页签的内容）。
 //
-// 从旧 review_page.cpp 的 buildSidePanel() 原样抽出。抽出来的原因：
-// ReviewPage 合并 DR 工作台后会到 1600 行，而「缺陷 CRUD」与
-// 「页面导航 / 影像加载」是两件独立的事。
+// 布局（右栏只此一块）：
+//   1. 缺陷列表 —— 表格 + 一行影像级小按钮（间距标定 / 导入）
+//   2. 确认修改 —— 未确认计数 +「确认修改」按钮
+//   3. 质量等级 —— 评片标准 + 评定结论 + 规则建议 + 确认评定
 //
-// ⚠️ **所有改动都必须走 Repository**（modifyDefect / deleteDefect /
-//    restoreDefect / addManualDefect / calibrate / updateImage）。
-//    只有 Repository 知道怎么往 defect_change_log 追加审计记录，而那张表
-//    在 schema.sql 里有触发器**只允许 INSERT**。本面板一旦自己发 UPDATE，
-//    人工复核的审计链就断了 —— 那是这套系统存在的一半理由。
+// ⚠️ **暂存模型**：所有缺陷改动（移动/缩放/类别/等级/备注/新增/删除/恢复）
+//    先在**内存**里改（`defects_` 是工作副本），Ctrl+Z / Ctrl+Y 在内存里
+//    撤销 / 重做；点「确认修改」才一次性写库。写库后清空撤销栈（不能再撤）。
+//    未确认的 `defects_` 与 `committed_`（上次落库快照）不同即为「有未确认改动」。
 //
-// ⚠️ 本面板**不持有**坐标变换，也不碰 ImageCanvas。它只：
-//   入参 → setImage/setDefects，
-//   出参 → signals（选中变化 / 新画框 / 标定请求 / 状态消息）。
-//   画布与数据的同步由 ReviewPage 中转。
+// ⚠️ 写库一律走 Repository（modifyDefect / deleteDefect / restoreDefect /
+//    addManualDefect）—— 审计链（defect_change_log 只允许 INSERT）照旧保留。
+//    本面板自己不发 SQL。
+//
+// ⚠️ 本面板**不持有**坐标变换，也不碰 ImageCanvas。画布与数据的同步由
+//    ReviewPage 中转。
 #pragma once
 
 #include <QString>
-#include <QUndoStack>
 #include <QVariantMap>
 #include <QVector>
 #include <QWidget>
@@ -31,203 +32,183 @@
 class QCheckBox;
 class QComboBox;
 class QLabel;
-class QListWidget;
 class QPushButton;
+class QSlider;
 class QTableWidget;
-class QTextEdit;
+class QUndoStack;
 
 namespace weld {
 
 class Database;
 class Repository;
 
-/// 缺陷等级可选值（1 最严重）。与 Web 端一致。
-inline constexpr int kReviewSeverities[] = {1, 2, 3, 4};
-
-/// 复核操作面板。
+/// 复核面板。
 class DefectPanel : public QWidget {
     Q_OBJECT
 
 public:
     explicit DefectPanel(QWidget* parent = nullptr);
+    ~DefectPanel() override;
 
     /// 注入数据层。任一为空时面板进入只读（禁用所有写操作）。
     void setDataLayer(Database* db, Repository* repo);
 
-    /// 载入一张影像的复核上下文。
-    ///
-    /// @param record image_record 整行。
-    /// @param defects 该影像的全部缺陷（含已删除，取决于 includeDeleted）。
+    /// 载入一张影像的复核上下文（同时重置暂存基线与撤销栈）。
     void setImage(const QVariantMap& record, const QVector<QVariantMap>& defects);
 
     /// 清空（换影像前的过渡态）。
     void clear();
 
-    /// 重新拉缺陷（任何写操作之后调用）。
+    /// 重新拉缺陷（改用「已落库快照」重建工作副本；会丢弃未确认改动）。
     void reloadDefects();
 
-    /// 把缺陷表刷新成 overlay（供画布渲染）。
-    ///
-    /// @param spacing 已标定的像素间距；未标定时 overlay 的尺寸标注为空。
+    /// 把缺陷表刷新成 overlay（供画布渲染）。用的是**工作副本**（含未确认改动）。
     QVector<dr::DefectOverlay> toOverlays(const dr::PixelSpacing* spacing) const;
 
     /// 当前选中缺陷在 defects_ 里的下标；-1 表示未选。
     int selectedIndex() const { return selected_; }
 
-    /// 全部缺陷（含已删除，取决于勾选状态）。
+    /// 工作副本（含未确认改动）。导出 / 画布都用它。
     const QVector<QVariantMap>& defects() const { return defects_; }
 
     /// 有效缺陷数（不计已删除）。
     int activeDefectCount() const;
 
-    /// 当前选中的评定结论（合格 / 返修 / 报废 / 待定）。
-    /// 导出评定文档时要写进 review.qualityGrade。
+    // -- 暂存 / 确认 -------------------------------------------------------
+
+    /// 是否有未确认改动。
+    bool hasPendingChanges() const { return defects_ != committed_; }
+
+    /// 把未确认改动一次性写库（走 Repository）。成功后清空撤销栈。
+    void confirmChanges();
+
+    /// 丢弃未确认改动，回到上次落库快照。
+    void discardChanges();
+
+    /// 撤销栈回调：直接替换工作副本（由 SnapshotCommand 调用）。
+    void applyStagedSnapshot(const QVector<QVariantMap>& snapshot);
+
+    QUndoStack* undoStack() const { return undo_; }
+
+    // -- 质量等级 ----------------------------------------------------------
+
     QString grade() const;
-
-    /// 把评定结论恢复到下拉框（载入评定信息时调）。
-    ///
-    /// @param grade **存储值**（core/rules.h 的中文常量），不是译文。
     void setGrade(const QString& grade);
-
-    /// 存储值 → 当前语言的显示名。
     static QString gradeDisplayName(const QString& storedGrade);
 
-    /// 把「缺陷类别 / 等级 / 备注」三个控件里尚未提交的值写库。
-    ///
-    /// @return 是否发生了写入。
-    ///
-    /// ⚠️ 复核员习惯「改完立刻翻下一张」。若翻页时只在控件里改了就走，
-    ///    那次修改会随控件销毁而丢失 —— 而且**没有任何提示**。
-    bool commitPendingEdits();
+    QString standard() const;
+    void setStandard(const QString& standard);
 
-    /// 选中某一行（画布点选框时反向同步）。
-    ///
-    /// @param scrollToRow true 时把表格滚到该行 —— 画布上选中的框可能在
-    ///        屏幕外，不滚的话用户看不到选中态。
+    // -- 选择 / 编辑 -------------------------------------------------------
+
     void setSelectedIndex(int index, bool scrollToRow);
-
-    /// 当前选中的缺陷整行；未选返回 nullopt。
     std::optional<QVariantMap> currentDefect() const;
 
-    /// 把第 index 条缺陷的框移到 viewRect（**视图**坐标）。
-    ///
-    /// 画布上拖动框是最常用的复核动作 —— AI 框偏了 10 像素，
-    /// 复核员拖一下比重输四个数字快得多。坐标反算（旋转 / 镜像）在这里做。
-    ///
-    /// @param reason 变更理由，写进审计记录。
-    /// @return 是否成功。
+    /// 弹出复核操作对话框编辑第 index 条缺陷（点击画布缺陷 / 双击列表行）。
+    void openEditor(int index);
+
+    /// 把第 index 条缺陷的框移到 viewRect（**视图**坐标）—— 暂存，不落库。
     bool moveDefect(int index, const dr::DefectOverlay& viewRect, const QString& reason);
 
-    /// 删除第 index 条缺陷（软删，进审计）。
+    /// 删除第 index 条缺陷（暂存软删）。
     bool deleteDefectAt(int index, const QString& reason);
 
-    /// 恢复第 index 条被软删的缺陷。
+    /// 恢复第 index 条被软删的缺陷（暂存）。
     bool restoreDefectAt(int index, const QString& reason);
 
-    /// 追加一条人工缺陷（补录漏检）。
-    ///
-    /// @param viewBox 视图坐标的框（内部反算回数据层坐标）。
-    /// @return 新缺陷的 result_id；失败返回 0。
+    /// 追加一条人工缺陷（补录漏检）—— 暂存，返回临时 id（负数）。
     qint64 addDefect(const QString& className, const dr::DefectOverlay& viewBox,
                      const QString& comment);
+
+    /// 复制第 index 条缺陷（偏移几像素落下）—— 暂存。
+    void duplicateDefect(int index);
+
+    /// 全局隐藏 / 显示叠加框（只影响画布显示，不落库）。
+    void setOverlaysHidden(bool hidden);
+    bool overlaysHidden() const { return hideOverlays_; }
+
+    /// 设置类别过滤（空 = 全部）。列表与画布同步。
+    void setClassFilter(const QString& className);
 
     /// 当前画布上的几何变换量（旋转 / 镜像），用于坐标反算。
     void setViewTransform(int quarterTurns, bool flipHorizontal, bool flipVertical);
 
-    /// 视图坐标 → 数据层（原始图像）坐标。
-    ///
-    /// 公开出来是因为补录漏检时也要用：用户在**当前视图**上拖出的框，
-    /// 存进 DB 前必须反算回原始坐标。
-    ///
-    /// @param sourceSize 原始影像尺寸（未旋转）。传空则用 setViewTransform
-    ///        记录的值。
     dr::DefectOverlay viewToDataSpace(const dr::DefectOverlay& overlay, int quarterTurns,
                                       bool flipHorizontal, bool flipVertical) const;
 
-    /// 告知原始影像尺寸（供坐标反算）。
     void setSourceSize(int width, int height);
 
 signals:
-    /// 选中行变化（表格 → 画布）。
     void selectionChanged(int index);
-
-    /// 用户在表格里点了「删除误检」等按钮后，缺陷集已变。
+    /// 用户点/双击了缺陷列表的某一行（区别于画布选中）。
+    /// 复核页据此取消工具栏的工具勾选（进入「选择」态）。
+    void listRowClicked(int index);
     void defectsChanged();
-
-    /// 用户确认了整张图的评定结论。
     void gradeConfirmed();
-
-    /// 请求像素间距标定（由 ReviewPage 弹对话框）。
     void calibrateRequested();
-
-    /// 导入 labelme JSON。
     void importRequested();
-
-    /// 导出 labelme JSON。
     void exportRequested();
-
-    /// 变更历史。
-    void changelogRequested();
-
-    /// 一句话状态提示（转发到状态栏）。
     void statusMessage(const QString& text);
+    void overlayOpacityChanged(int percent);
+    /// 未确认改动状态变化（供页面禁用/启用出口）。
+    void pendingChangesChanged(bool pending);
 
 private slots:
     void onRowClicked(int row, int column);
-    void onApplyModify();
-    void onApplyDelete();
-    void onApplyRestore();
-    void onAddDefectClicked();
-    void onEditBox();
+    void onRowDoubleClicked(int row, int column);
     void onConfirmReview();
+    void onConfirmChanges();
     void onShowDeletedToggled(bool checked);
+    void onFilterChanged();
+    void onHideOverlaysToggled(bool checked);
     void onCalibrate();
     void onImport();
     void onExport();
-    void onChangelog();
+    void onUndoStackChanged();
 
 private:
     void buildUi();
-    /// 缺陷类别下拉框（每次载入影像后重载 —— 类别可能被其它页面改过）。
-    void reloadClasses();
-    /// 等级建议（judgeImage 只在内存算，不落库 —— 要人工点确认才算数）。
     void updateGradeSuggestion();
-    /// 载入已存的评定结论。
     void loadGrade(const QVariantMap& record);
-    /// 没选中缺陷时弹提示并返回 false。
-    bool requireSelection();
-    /// 当前操作人（app_setting.operator）。写进每一条变更记录。
     QString operatorName() const;
-    /// 变更之后统一收尾。
-    void afterChange();
-    /// 缺陷表 → 表格。
     void refreshTable();
-
-    /// 叠加框的原始坐标反算（把当前视图坐标换回数据层坐标）。
-    ///
-    /// ⚠️ 视图变换后数据库里存的仍是**原始图像坐标**。反算必须与
-    ///    ImageCanvas 的映射严格互逆，否则保存回去的框会累积漂移。
+    void reloadFilter();
+    void emitPendingChanged();
 
     Database* db_ = nullptr;
     Repository* repo_ = nullptr;
 
     qint64 imageId_ = 0;
     QVariantMap record_;
+
+    /// **工作副本**（含未确认改动）。
     QVector<QVariantMap> defects_;
+    /// 上次落库快照（确认 / 载入时更新）。
+    QVector<QVariantMap> committed_;
+    /// 新增行的临时 id（负数，确认时换成真 id）。
+    qint64 nextTempId_ = -1;
+
     int selected_ = -1;
 
-    /// 当前视图变换（用于 toOverlays / toDataSpace）。
+    QVector<int> rows_;
+    QString classFilter_;
+    bool hideOverlays_ = false;
+
+    QUndoStack* undo_ = nullptr;
+
     int quarterTurns_ = 0;
     bool flipHorizontal_ = false;
     bool flipVertical_ = false;
     int sourceWidth_ = 0;
     int sourceHeight_ = 0;
 
-    // -- 控件 -------------------------------------------------------------
     QTableWidget* table_ = nullptr;
-    QComboBox* comboClass_ = nullptr;
-    QComboBox* comboSeverity_ = nullptr;
-    QTextEdit* textReason_ = nullptr;
+    QComboBox* comboFilter_ = nullptr;
+    QCheckBox* checkHideOverlays_ = nullptr;
+    QSlider* sliderOpacity_ = nullptr;
+    QLabel* labelPending_ = nullptr;
+    QPushButton* buttonConfirmChanges_ = nullptr;
+    QComboBox* comboStandard_ = nullptr;
     QComboBox* comboGrade_ = nullptr;
     QLabel* labelGradeSuggest_ = nullptr;
     QLabel* labelStatus_ = nullptr;

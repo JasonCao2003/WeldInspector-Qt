@@ -28,6 +28,11 @@ namespace weld {
 
 /// 按天切分，保留天数（含当天）。
 inline constexpr int kLogBackupDays = 14;
+/// 每个日志文件最多保留的**记录条数**（最新的 N 条，超出即从头裁掉）。
+///
+/// ⚠️ 计数单位是「记录」而不是「行」：error.log 的 traceback 是续行
+///    （不带时间戳头），它跟着所属记录一起保留 / 一起裁掉。
+inline constexpr int kLogMaxEntries = 200;
 inline constexpr const char* kDateFormat = "yyyy-MM-dd HH:mm:ss";
 /// 轮转后的文件名后缀（app.log.2026-09-29）。
 inline constexpr const char* kRotateSuffix = "yyyy-MM-dd";
@@ -127,6 +132,8 @@ private:
     void writeTo(Sink& sink, const QString& level, const QString& loggerName,
                  const QString& message);
     void rotateIfNeeded(Sink& sink);
+    /// 把 sink 的文件裁到只剩最新 kLogMaxEntries 条记录。
+    void trimToMaxEntries(Sink& sink);
     /// 打开（或惰性重建）一个 sink 的文件。
     static void openSink(Sink* sink);
 

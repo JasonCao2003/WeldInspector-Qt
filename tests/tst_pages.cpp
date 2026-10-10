@@ -11,17 +11,25 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
+#include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QStackedWidget>
+#include <QThread>
 #include <QKeySequenceEdit>
+#include <QListWidget>
 #include <QTableWidget>
 
 #include "app/paths.h"
 #include "db/database.h"
 #include "db/repository.h"
 #include "ui/main_window.h"
+#include "ui/pages/history_page.h"
 #include "ui/pages/settings_page.h"
 #include "ui/shortcut_manager.h"
 
@@ -64,6 +72,12 @@ private slots:
     void saveSettingsPageScreenshot();
     void switchingBackAndForthIsStable();
     void settingsShortcutTableIsPopulated();
+    void settingsSubmoduleButtonsSwitch();
+    void settingsTableColumnsAreAdaptive();
+    void historyMultiSelectAndBatchDelete();
+    void historyPaginationSplitsPages();
+    void settingsMovedToMenuBar();
+    void logsMovedToHelpMenu();
     void editingShortcutFromTheTableIsApplied();
     void resettingShortcutsDoesNotRecurse();
     void factoryShortcutsHaveNoConflicts();
@@ -101,14 +115,19 @@ void PagesTest::saveSettingsPageScreenshot() {
     fixture.window->gotoPage(kPageSettings);
     QTest::qWait(200);
 
-    // 快捷键分组在页面底部，滚下去才看得到。
+    // ⚠️ 设置页现在是「顶部按钮 + 子模块堆叠」，「快捷键」不再铺在页面底部。
+    //    先点顶部那个可勾选的「快捷键」按钮切过去，再截图。
     SettingsPage* page = fixture.window->findChild<SettingsPage*>();
     if (page != nullptr) {
-        if (auto* area = page->findChild<QScrollArea*>()) {
-            area->verticalScrollBar()->setValue(area->verticalScrollBar()->maximum());
+        const QList<QPushButton*> buttons = page->findChildren<QPushButton*>();
+        for (QPushButton* button : buttons) {
+            if (button->isCheckable() && button->text() == QStringLiteral("快捷键")) {
+                button->click();
+                break;
+            }
         }
+        QCoreApplication::processEvents();
     }
-    QCoreApplication::processEvents();
     QTest::qWait(100);
     QVERIFY(fixture.window->grab().save(QStringLiteral("settings_page.png")));
 }
@@ -175,6 +194,224 @@ void PagesTest::settingsShortcutTableIsPopulated() {
     //    写死数字的话，以后增减一个带保留键的动作就会红，而那是正常改动。
     QVERIFY2(editors >= 12, qPrintable(QStringLiteral("可录制行只有 %1 个").arg(editors)));
     QVERIFY2(editors > locked, "保留键不该比可改键还多");
+}
+
+void PagesTest::settingsSubmoduleButtonsSwitch() {
+    WindowFixture fixture;
+    QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
+    SettingsPage* page = fixture.window->findChild<SettingsPage*>();
+    QVERIFY(page != nullptr);
+    fixture.window->gotoPage(kPageSettings);
+    QCoreApplication::processEvents();
+
+    auto* stack = page->findChild<QStackedWidget*>();
+    QVERIFY2(stack != nullptr, "设置页没有子模块堆叠");
+    QVERIFY2(stack->count() >= 6,
+             qPrintable(QStringLiteral("设置页子模块只有 %1 个").arg(stack->count())));
+
+    // 顶部的可勾选按钮就是子模块切换按钮，数量应与堆叠页一一对应。
+    QList<QPushButton*> nav;
+    for (QPushButton* button : page->findChildren<QPushButton*>()) {
+        if (button->isCheckable()) nav << button;
+    }
+    QCOMPARE(nav.size(), stack->count());
+
+    // 逐个点：堆叠跟着切，且同一时刻只有一个按钮处于按下态。
+    for (int i = 0; i < nav.size(); ++i) {
+        nav.at(i)->click();
+        QCOMPARE(stack->currentIndex(), i);
+        QVERIFY2(nav.at(i)->isChecked(), "点过的子模块按钮没有保持按下");
+        int checked = 0;
+        for (QPushButton* button : nav) checked += button->isChecked() ? 1 : 0;
+        QCOMPARE(checked, 1);
+    }
+}
+
+void PagesTest::settingsTableColumnsAreAdaptive() {
+    WindowFixture fixture;
+    QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
+    SettingsPage* page = fixture.window->findChild<SettingsPage*>();
+    QVERIFY(page != nullptr);
+    fixture.window->gotoPage(kPageSettings);
+    QCoreApplication::processEvents();
+
+    auto* stack = page->findChild<QStackedWidget*>();
+    QVERIFY(stack != nullptr);
+
+    // 顶部可勾选按钮 = 子模块切换按钮，逐个切过去，逐个检查那张表。
+    QList<QPushButton*> nav;
+    for (QPushButton* button : page->findChildren<QPushButton*>()) {
+        if (button->isCheckable()) nav << button;
+    }
+    QCOMPARE(nav.size(), stack->count());
+
+    int checkedTables = 0;
+    for (int i = 0; i < stack->count(); ++i) {
+        nav.at(i)->click();
+        QTest::qWait(30);  // 等页面布局与 viewport 尺寸落定
+        QWidget* submodule = stack->widget(i);
+        for (QTableWidget* table : submodule->findChildren<QTableWidget*>()) {
+            QVERIFY(table->columnCount() > 0);
+            // 每一列都可拖动。
+            for (int column = 0; column < table->columnCount(); ++column) {
+                QCOMPARE(table->horizontalHeader()->sectionResizeMode(column),
+                         QHeaderView::Interactive);
+            }
+            // 自适应：列宽合计应铺满视口（内容没占满时按比例填满）。
+            const int viewport = table->viewport()->width();
+            QVERIFY2(viewport > 0, "表格视口宽度为 0");
+            int sum = 0;
+            for (int column = 0; column < table->columnCount(); ++column)
+                sum += table->columnWidth(column);
+            // 留 16px 余量（fitColumnsToContent 的 margin），再加一点容差。
+            QVERIFY2(std::abs(sum - viewport) <= 40,
+                     qPrintable(QStringLiteral("第 %1 张表列宽合计 %2 未铺满视口 %3")
+                                    .arg(checkedTables)
+                                    .arg(sum)
+                                    .arg(viewport)));
+            ++checkedTables;
+        }
+    }
+    QVERIFY2(checkedTables >= 4, "设置页里应至少有四张表格（模型 / 类别 / 判据 / 快捷键）");
+}
+
+void PagesTest::historyMultiSelectAndBatchDelete() {
+    WindowFixture fixture;
+    QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
+
+    // 造两条记录。
+    NewImage a;
+    a.fileName = QStringLiteral("a.png");
+    a.filePath = QStringLiteral("images/a.png");
+    a.fileFormat = QStringLiteral("IMAGE");
+    a.width = 10;
+    a.height = 10;
+    const qint64 idA = fixture.repo->createImage(a);
+    // ⚠️ image_no 是「IMG+时间戳(含百分秒)」的 UNIQUE 键；连续两次 createImage
+    //    落在同一百分秒会撞键。隔一下再造第二条。
+    QThread::msleep(20);
+    NewImage b = a;
+    b.fileName = QStringLiteral("b.png");
+    b.filePath = QStringLiteral("images/b.png");
+    const qint64 idB = fixture.repo->createImage(b);
+    QVERIFY(idA > 0 && idB > 0);
+
+    fixture.window->gotoPage(kPageHistory);
+    QCoreApplication::processEvents();
+
+    HistoryPage* page = fixture.window->findChild<HistoryPage*>();
+    QVERIFY(page != nullptr);
+    QTableWidget* table = page->findChild<QTableWidget*>();
+    QVERIFY(table != nullptr);
+
+    // 多选（ExtendedSelection），且 image_id 存在第 0 列 UserRole ——
+    // 表格开着排序，行序不可靠。
+    QCOMPARE(table->selectionMode(), QAbstractItemView::ExtendedSelection);
+    QCOMPARE(table->rowCount(), 2);
+    QVERIFY(table->item(0, 0)->data(Qt::UserRole).toLongLong() > 0);
+
+    table->selectionModel()->select(table->model()->index(0, 0),
+                                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    table->selectionModel()->select(table->model()->index(1, 0),
+                                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+
+    const QVector<qint64> ids = page->selectedImageIds();
+    QCOMPARE(ids.size(), 2);
+    QVERIFY(ids.contains(idA));
+    QVERIFY(ids.contains(idB));
+}
+
+void PagesTest::historyPaginationSplitsPages() {
+    WindowFixture fixture;
+    QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
+
+    // 建 12 条记录（image_no 是「IMG+百分秒」的 UNIQUE 键，隔开避免撞键）。
+    for (int i = 0; i < 12; ++i) {
+        NewImage image;
+        image.fileName = QStringLiteral("p%1.png").arg(i);
+        image.filePath = QStringLiteral("images/p%1.png").arg(i);
+        image.fileFormat = QStringLiteral("IMAGE");
+        image.width = 10;
+        image.height = 10;
+        QVERIFY(fixture.repo->createImage(image) > 0);
+        QThread::msleep(20);
+    }
+
+    fixture.window->gotoPage(kPageHistory);
+    QCoreApplication::processEvents();
+
+    HistoryPage* page = fixture.window->findChild<HistoryPage*>();
+    QVERIFY(page != nullptr);
+    QTableWidget* table = page->findChild<QTableWidget*>();
+    QVERIFY(table != nullptr);
+
+    // 切到「每页 10」→ 12 条分两页。
+    QComboBox* pageSize = page->findChild<QComboBox*>(QStringLiteral("historyPageSize"));
+    QVERIFY(pageSize != nullptr);
+    const int index = pageSize->findData(10);
+    QVERIFY(index >= 0);
+    pageSize->setCurrentIndex(index);
+    QCoreApplication::processEvents();
+
+    QLabel* pageLabel = page->findChild<QLabel*>(QStringLiteral("historyPageLabel"));
+    QVERIFY(pageLabel != nullptr);
+    QCOMPARE(table->rowCount(), 10);
+    QVERIFY(pageLabel->text().contains(QStringLiteral("1 / 2")));
+
+    QPushButton* next = page->findChild<QPushButton*>(QStringLiteral("historyNext"));
+    QVERIFY(next != nullptr);
+    next->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(table->rowCount(), 2);
+    QVERIFY(pageLabel->text().contains(QStringLiteral("2 / 2")));
+    QVERIFY(!next->isEnabled());
+
+    QPushButton* first = page->findChild<QPushButton*>(QStringLiteral("historyFirst"));
+    QVERIFY(first != nullptr);
+    first->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(table->rowCount(), 10);
+    QVERIFY(pageLabel->text().contains(QStringLiteral("1 / 2")));
+}
+
+void PagesTest::settingsMovedToMenuBar() {
+    WindowFixture fixture;
+    QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
+
+    // 左侧导航既没有「设置」也没有「日志」（行数 = 页数 - 2）。
+    QListWidget* nav = fixture.window->findChild<QListWidget*>();
+    QVERIFY(nav != nullptr);
+    QCOMPARE(nav->count(), int(kPageCount) - 2);
+    for (int i = 0; i < nav->count(); ++i) {
+        QVERIFY2(!nav->item(i)->text().contains(QStringLiteral("设置")),
+                 "「设置」应已从左侧导航移除");
+        QVERIFY2(!nav->item(i)->text().contains(QStringLiteral("日志")),
+                 "「日志」应已从左侧导航移除");
+    }
+
+    // 顶部菜单栏有「设置」动作，触发即打开设置页。
+    QAction* settingsAction =
+        fixture.window->findChild<QAction*>(QStringLiteral("OpenSettings"));
+    QVERIFY2(settingsAction != nullptr, "菜单栏里找不到「设置」动作");
+    settingsAction->trigger();
+    QCoreApplication::processEvents();
+    QCOMPARE(fixture.window->currentPageIndex(), int(kPageSettings));
+}
+
+void PagesTest::logsMovedToHelpMenu() {
+    WindowFixture fixture;
+    QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
+
+    // 「日志」入口在帮助菜单里（动作对象名 OpenLogsPage），触发即打开日志页。
+    QAction* logsAction =
+        fixture.window->findChild<QAction*>(QStringLiteral("OpenLogsPage"));
+    QVERIFY2(logsAction != nullptr, "帮助菜单里找不到「日志」动作");
+    logsAction->trigger();
+    QCoreApplication::processEvents();
+    QCOMPARE(fixture.window->currentPageIndex(), int(kPageLogs));
+
+    // 打开日志目录的入口仍在（对象名 OpenLogs）。
+    QVERIFY(fixture.window->findChild<QAction*>(QStringLiteral("OpenLogs")) != nullptr);
 }
 
 void PagesTest::editingShortcutFromTheTableIsApplied() {

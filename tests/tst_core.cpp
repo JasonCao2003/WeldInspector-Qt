@@ -501,6 +501,21 @@ private slots:
         QCOMPARE(payload.value(QStringLiteral("imageHeight")).toInt(), 2481);
         // 未含已删除 → 只有 1 个 shape
         QCOMPARE(payload.value(QStringLiteral("shapes")).toArray().size(), 1);
+        // ⚠️ labelme 要求 flags 是 str->bool。混入 confidence / source 这类
+        //    非布尔值会让 labelme 拒绝加载（"flags must be dict of str to
+        //    bool"），非布尔元数据必须待在 weld 扩展对象里。
+        const QJsonObject firstShape =
+            payload.value(QStringLiteral("shapes")).toArray().at(0).toObject();
+        const QJsonObject firstFlags = firstShape.value(QStringLiteral("flags")).toObject();
+        for (auto it = firstFlags.constBegin(); it != firstFlags.constEnd(); ++it) {
+            QVERIFY2(it.value().isBool(),
+                     qPrintable(QStringLiteral("flags 里混入了非布尔值：%1").arg(it.key())));
+        }
+        QCOMPARE(firstFlags.value(QStringLiteral("is_over_limit")).toBool(), true);
+        QVERIFY2(firstShape.contains(QStringLiteral("weld")), "非布尔元数据没进 weld");
+        QCOMPARE(
+            firstShape.value(QStringLiteral("weld")).toObject().value(QStringLiteral("source")).toString(),
+            QStringLiteral("AI"));
         QVERIFY(writeLabelme(payload, path).size() > 0);
 
         const QVector<LabelmeShape> shapes = readLabelme(path);
@@ -791,6 +806,35 @@ private slots:
         QVERIFY(sawLevel);
     }
 
+    /// 复核改位置 → 来源变 REVIEW；只改类别 / 等级不动来源。
+    void modifyDefectBoxMarksSourceReviewed() {
+        QTemporaryDir dir;
+        Database db(dir.filePath(QStringLiteral("t.db")));
+        db.initSchema();
+        Repository repo(db, dir.path());
+        repo.syncDefectClasses({QStringLiteral("crack")});
+
+        const qint64 imageId = repo.createImage(makeNewImage());
+        const qint64 defectId =
+            repo.addManualDefect(imageId, QStringLiteral("crack"), makeBox(0, 0, 10, 10));
+        QCOMPARE(repo.getDefect(defectId).value(QStringLiteral("source")).toString(),
+                 QStringLiteral("MANUAL"));
+
+        // 只改等级 → 来源保持 MANUAL。
+        repo.modifyDefect(defectId, QStringLiteral("crack"), 2, std::nullopt, std::nullopt,
+                          QStringLiteral("只改等级"), QStringLiteral("tester"));
+        QCOMPARE(repo.getDefect(defectId).value(QStringLiteral("source")).toString(),
+                 QStringLiteral("MANUAL"));
+
+        // 改位置 → 来源变 REVIEW，且坐标真的写进去了。
+        repo.modifyDefect(defectId, QString(), std::nullopt, std::nullopt, makeBox(5, 6, 20, 30),
+                          QStringLiteral("校正位置"), QStringLiteral("tester"));
+        const QVariantMap after = repo.getDefect(defectId);
+        QCOMPARE(after.value(QStringLiteral("source")).toString(), QStringLiteral("REVIEW"));
+        QCOMPARE(after.value(QStringLiteral("x_min")).toDouble(), 5.0);
+        QCOMPARE(after.value(QStringLiteral("y_max")).toDouble(), 30.0);
+    }
+
     void softDeleteImageCascadesToDefects() {
         QTemporaryDir dir;
         Database db(dir.filePath(QStringLiteral("t.db")));
@@ -960,6 +1004,31 @@ private slots:
         QVERIFY(!levelColor(QStringLiteral("ERROR")).isEmpty());
     }
 
+    /// 每个日志文件只保留最新 kLogMaxEntries 条，超出即从头裁掉。
+    void logFilesKeepOnlyNewestEntries() {
+        QTemporaryDir dir;
+        const QString logDir = dir.path();
+        Logger::instance().setup(logDir, QStringLiteral("DEBUG"), false);
+        const int total = kLogMaxEntries + 30;
+        for (int i = 0; i < total; ++i)
+            Logger::instance().app(QStringLiteral("INFO"), QStringLiteral("weldinspector.t"),
+                                   QStringLiteral("entry-%1").arg(i));
+        Logger::instance().flushAll();
+
+        const QString path = logDir + QStringLiteral("/app.log");
+        const QVector<LogEntry> entries = readEntries({path}, 100000);
+        QCOMPARE(entries.size(), kLogMaxEntries);
+
+        QStringList kept;
+        for (const LogEntry& entry : entries) kept << entry.message;
+        QVERIFY2(kept.contains(QStringLiteral("entry-%1").arg(total - 1)), "最新一条被裁掉了");
+        QVERIFY2(kept.contains(QStringLiteral("entry-%1").arg(total - kLogMaxEntries)),
+                 "正好该保留的边界一条不见了");
+        QVERIFY2(!kept.contains(QStringLiteral("entry-0")), "最旧的一条没有被裁掉");
+        QVERIFY2(!kept.contains(QStringLiteral("entry-%1").arg(total - kLogMaxEntries - 1)),
+                 "裁多了：边界外的一条还在");
+    }
+
     // ---- 路径解析 ----
 
     /// 显式 --data-dir 优先级最高。
@@ -1019,6 +1088,53 @@ private slots:
         // 配置里的名字找不到，但目录里有 —— 不能报「没有模型」。
         const QString found = paths.findAnyOnnx(QStringLiteral("weld_detector.onnx"));
         QCOMPARE(QFileInfo(found).fileName(), QStringLiteral("weld_detector_v2.onnx"));
+    }
+
+    /// 搬迁数据目录：内容整体过去、原目录清空（含数据库文件与子目录）。
+    void moveDataDirectoryMovesEverything() {
+        QTemporaryDir dir;
+        const QString from = dir.filePath(QStringLiteral("old"));
+        const QString to = dir.filePath(QStringLiteral("new"));
+        QVERIFY(QDir().mkpath(from + QStringLiteral("/images")));
+        QVERIFY(QDir().mkpath(from + QStringLiteral("/previews")));
+        {
+            QFile db(from + QStringLiteral("/weldinspector.db"));
+            QVERIFY(db.open(QIODevice::WriteOnly));
+            db.write("db");
+        }
+        {
+            QFile img(from + QStringLiteral("/images/a.dcm"));
+            QVERIFY(img.open(QIODevice::WriteOnly));
+            img.write("img");
+        }
+
+        QVERIFY(AppPaths::moveDataDirectory(from, to).isEmpty());
+        QVERIFY(QFileInfo::exists(to + QStringLiteral("/weldinspector.db")));
+        QVERIFY(QFileInfo::exists(to + QStringLiteral("/images/a.dcm")));
+        QVERIFY(QDir(to + QStringLiteral("/previews")).exists());
+        // 原目录里的东西都搬走了。
+        QVERIFY(QDir(from)
+                    .entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)
+                    .isEmpty());
+    }
+
+    /// 目标非空 / 新旧相同 / 互相包含 —— 一律拒绝，不半途搬一半。
+    void moveDataDirectoryRejectsBadTargets() {
+        QTemporaryDir dir;
+        const QString from = dir.filePath(QStringLiteral("old"));
+        QVERIFY(QDir().mkpath(from));
+
+        QVERIFY2(!AppPaths::moveDataDirectory(from, from).isEmpty(), "相同目录应被拒绝");
+
+        const QString nonEmpty = dir.filePath(QStringLiteral("busy"));
+        QVERIFY(QDir().mkpath(nonEmpty));
+        QFile file(nonEmpty + QStringLiteral("/x"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        QVERIFY2(!AppPaths::moveDataDirectory(from, nonEmpty).isEmpty(), "非空目标应被拒绝");
+
+        QVERIFY2(!AppPaths::moveDataDirectory(from, from + QStringLiteral("/inner")).isEmpty(),
+                 "新目录位于原目录内部应被拒绝");
     }
 
     // ---- DICOM 探针片：字节布局 ----

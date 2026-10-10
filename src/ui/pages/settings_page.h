@@ -3,6 +3,7 @@
 // 四组：运行参数 / 模型管理 / 缺陷与评定规则 / 数据统计。
 #pragma once
 
+#include <QList>
 #include <QWidget>
 #include <memory>
 
@@ -11,6 +12,8 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
+class QSpinBox;
+class QStackedWidget;
 class QTableWidget;
 
 namespace weld {
@@ -27,8 +30,20 @@ public:
     /// 从数据库重新载入全部控件（模型装完、规则改完都靠它刷新）。
     void reload();
 
+signals:
+    /// 滚轮缩放步长（%）变化，供上层实时套到人工复核的画布上。
+    void zoomStepChanged(int percent);
+
+protected:
+    /// 监听设置页里各表格 viewport 的 Resize / Show，重跑自适应列宽 ——
+    /// 让列宽随窗口大小「内容为主 + 填满剩余」地调整。
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private slots:
     void onSaveRuntime();
+
+    void onThemeChanged();
+    void onZoomStepChanged(int percent);
     void onImportModel();
     void onReloadModel();
     void onSetActiveModel();
@@ -39,6 +54,7 @@ private slots:
     void onAddRule();
     void onDeleteRule();
     void onOpenDataDir();
+    void onChangeDataDir();
 
     // -- 快捷键 -------------------------------------------------------------
     void onResetShortcuts();
@@ -53,6 +69,7 @@ private slots:
 private:
     void buildUi();
     void reloadRuntime();
+    void reloadInterface();
     void reloadModels();
     void reloadDefectClasses();
     void reloadEvaluationSettings();
@@ -65,6 +82,13 @@ private:
     Database* db_ = nullptr;
     Repository* repo_ = nullptr;
 
+    /// 子模块堆叠（与顶部按钮一一对应，下标自 0 起）。
+    QStackedWidget* stack_ = nullptr;
+
+    /// 需要「内容为主 + 填满剩余」自适应列宽的表格。eventFilter 靠它反查
+    /// 事件来自哪张表。
+    QList<QTableWidget*> autoFitTables_;
+
     // 运行参数
     QLineEdit* editOperator_ = nullptr;
     QDoubleSpinBox* spinConf_ = nullptr;
@@ -72,6 +96,9 @@ private:
     QComboBox* comboImageType_ = nullptr;
     QComboBox* comboStandard_ = nullptr;
     QComboBox* comboSettings_ = nullptr;
+
+    QComboBox* comboTheme_ = nullptr;
+    QSpinBox* spinZoomStep_ = nullptr;
 
     // 模型管理
     QTableWidget* tableModels_ = nullptr;

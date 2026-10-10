@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QSettings>
 #include <QStandardPaths>
 
 #include "app/config.h"
@@ -19,6 +20,36 @@ bool g_legacyInUse = false;
 
 bool hasDatabase(const QString& directory) {
     return QFileInfo::exists(directory + QStringLiteral("/") + QLatin1String(kDbFileName));
+}
+
+/// 「用户选定的数据目录」存在哪。
+///
+/// ⚠️ 用显式 org/app 的 QSettings，**不能**用默认构造：AppPaths::create()
+///    在 QApplication 之前调用，默认 QSettings 依赖 QCoreApplication 的
+///    应用名，那时还没设。
+constexpr const char* kSettingsOrg = "WeldInspector";
+constexpr const char* kSettingsApp = "WeldInspector";
+
+QSettings dataDirSettings() {
+    return QSettings(QSettings::IniFormat, QSettings::UserScope,
+                     QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+}
+
+/// 递归复制目录。Qt 没有内置的 copyRecursively，跨盘搬迁要自己来。
+bool copyDirectoryRecursively(const QString& from, const QString& to) {
+    if (!QDir().mkpath(to)) return false;
+    const QDir source(from);
+    const QFileInfoList entries = source.entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+    for (const QFileInfo& entry : entries) {
+        const QString target = to + QLatin1Char('/') + entry.fileName();
+        if (entry.isDir()) {
+            if (!copyDirectoryRecursively(entry.absoluteFilePath(), target)) return false;
+        } else if (!QFile::copy(entry.absoluteFilePath(), target)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// 没有 QCoreApplication 时解析可执行文件所在目录。
@@ -99,6 +130,67 @@ bool AppPaths::legacyDataInUse() {
     return g_legacyInUse;
 }
 
+QString AppPaths::configuredDataDir() {
+    QSettings settings = dataDirSettings();
+    return settings.value(QString::fromLatin1(kKeyDataDir)).toString().trimmed();
+}
+
+void AppPaths::setConfiguredDataDir(const QString& dir) {
+    QSettings settings = dataDirSettings();
+    if (dir.trimmed().isEmpty()) {
+        settings.remove(QString::fromLatin1(kKeyDataDir));
+        return;
+    }
+    settings.setValue(QString::fromLatin1(kKeyDataDir), QDir(dir).absolutePath());
+}
+
+QString AppPaths::moveDataDirectory(const QString& from, const QString& to) {
+    const QString src = QDir(from).absolutePath();
+    const QString dst = QDir(to).absolutePath();
+    if (src.isEmpty() || dst.isEmpty()) return QStringLiteral("目录路径为空。");
+    if (src == dst) return QStringLiteral("新旧数据目录相同。");
+    // ⚠️ 互相包含会让搬迁变成「往自己里面搬」，直接拒绝。
+    if (dst.startsWith(src + QLatin1Char('/')))
+        return QStringLiteral("新目录不能位于原数据目录内部。");
+    if (src.startsWith(dst + QLatin1Char('/')))
+        return QStringLiteral("原数据目录不能位于新目录内部。");
+
+    const QDir sourceDir(src);
+    if (!sourceDir.exists()) return QStringLiteral("原数据目录不存在：%1").arg(src);
+
+    const QDir targetDir(dst);
+    if (!targetDir.exists() && !QDir().mkpath(dst))
+        return QStringLiteral("无法创建新目录：%1").arg(dst);
+
+    // 目标必须为空（允许「已存在但是空」的目录）。
+    const QFileInfoList existing = targetDir.entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+    if (!existing.isEmpty()) return QStringLiteral("新目录不是空的：%1").arg(dst);
+
+    const QFileInfoList items = sourceDir.entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+    for (const QFileInfo& item : items) {
+        const QString source = item.absoluteFilePath();
+        const QString target = dst + QLatin1Char('/') + item.fileName();
+        // 同盘：rename 原子且快（大图/大模型目录尤其重要）。
+        if (QFile::rename(source, target)) continue;
+
+        // 跨盘：rename 失败 → 复制 + 删除。
+        if (item.isDir()) {
+            if (!copyDirectoryRecursively(source, target))
+                return QStringLiteral("复制目录失败：%1").arg(item.fileName());
+            if (!QDir(source).removeRecursively())
+                return QStringLiteral("已复制但无法删除原目录：%1").arg(item.fileName());
+        } else {
+            if (!QFile::copy(source, target))
+                return QStringLiteral("复制文件失败：%1").arg(item.fileName());
+            if (!QFile::remove(source))
+                return QStringLiteral("已复制但无法删除原文件：%1").arg(item.fileName());
+        }
+    }
+    return {};
+}
+
 QString AppPaths::resourcePath(const QString& relative) {
     QStringList candidates;
 #ifdef Q_OS_WIN
@@ -142,13 +234,19 @@ AppPaths AppPaths::create(const QString& dataDirOverride) {
         if (!fromEnv.isEmpty()) {
             resolved = QDir(fromEnv).absolutePath();
         } else {
-            resolved = userDataDir();
-            const QString legacy = legacyDataDir();
-            // 老目录里有库、而用户目录还是空的 → 沿用老目录。
-            // 升级后别让用户的数据凭空「消失」。
-            if (legacy != resolved && hasDatabase(legacy) && !hasDatabase(resolved)) {
-                g_legacyInUse = true;
-                resolved = legacy;
+            // 用户在「设置」页选定过数据目录 → 优先用它（跨会话记住）。
+            const QString configured = configuredDataDir();
+            if (!configured.isEmpty()) {
+                resolved = QDir(configured).absolutePath();
+            } else {
+                resolved = userDataDir();
+                const QString legacy = legacyDataDir();
+                // 老目录里有库、而用户目录还是空的 → 沿用老目录。
+                // 升级后别让用户的数据凭空「消失」。
+                if (legacy != resolved && hasDatabase(legacy) && !hasDatabase(resolved)) {
+                    g_legacyInUse = true;
+                    resolved = legacy;
+                }
             }
         }
     }
