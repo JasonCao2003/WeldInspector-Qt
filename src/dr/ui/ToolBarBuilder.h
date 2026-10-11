@@ -1,9 +1,9 @@
 // 单行工具栏装配。
 //
-// 13 项，一行放下：看图 2 + 调图 6 + 画布操作 3 + 导出与元数据 2。
+// 14 项，一行放下：看图 2 + 调图 6 + 画布操作 3 + 标定 / 导出与元数据 3。
 //
-// ⚠️ 曾经是**两行 47 项**。裁剪到 13 项后合并成一行 —— 两行的价值只在于
-//    「不把 47 个按钮挤到换行」，13 个 24px 图标加 3 个分组间隔约 400px，
+// ⚠️ 曾经是**两行 47 项**。裁剪后合并成一行 —— 两行的价值只在于
+//    「不把 47 个按钮挤到换行」，14 个 24px 图标加几个分组间隔约 450px，
 //    一行完全放得下。留两行会让画布白白少掉一行高度。
 //
 // 图标一律来自 IconFactory（程序化绘制），**不用 QStyle::standardIcon**。
@@ -28,7 +28,7 @@ namespace weld::dr {
 /// 工具栏定义。
 class ToolBarBuilder {
 public:
-    /// 视图 / 显示 / 导出类（10 项）。
+    /// 视图 / 标定 / 导出类（11 项）。
     struct ViewActions {
         QAction* fitInView = nullptr;         ///< 1. 自适应大小
         QAction* reset = nullptr;             ///< 2. 恢复原图
@@ -40,8 +40,9 @@ public:
         QAction* rotateCw = nullptr;          ///< 8. 顺时针旋转 90°
         QAction* dicomTagInfo = nullptr;      ///< 9. DICOM 图元数据
         QAction* saveAs = nullptr;            ///< 10. 另存为图片 + JSON
+        QAction* calibrate = nullptr;         ///< 11. 间距标定
 
-        int count() const { return 10; }
+        int count() const { return 11; }
     };
 
     /// 画布操作类（3 项）。

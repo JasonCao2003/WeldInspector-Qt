@@ -36,6 +36,8 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <initializer_list>
+
 #include "app/config.h"
 #include "app/logging.h"
 #include "app/paths.h"
@@ -85,7 +87,7 @@ void SettingsPage::buildUi() {
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
 
-    // 顶部：子模块切换按钮行（点击切换，不再把六组纵向铺开）。
+    // 顶部：子模块切换按钮行（点击切换，不再把各组纵向铺开）。
     auto* navBar = new QWidget(this);
     auto* navLayout = new QHBoxLayout(navBar);
     navLayout->setContentsMargins(12, 10, 12, 6);
@@ -122,6 +124,16 @@ void SettingsPage::buildUi() {
         return button;
     };
 
+    /// 把多个分组塞进同一个子模块（纵向排开）。用于把原先把七组拆成四组。
+    const auto combine = [this](std::initializer_list<QWidget*> boxes) {
+        auto* container = new QWidget(this);
+        auto* layout = new QVBoxLayout(container);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(12);
+        for (QWidget* box : boxes) layout->addWidget(box);
+        return container;
+    };
+
     // ---- 运行参数 ----
     auto* runtimeBox = new QGroupBox(QStringLiteral("运行参数"), this);
     auto* runtimeForm = new QFormLayout(runtimeBox);
@@ -152,7 +164,6 @@ void SettingsPage::buildUi() {
     auto* saveButton = new QPushButton(QStringLiteral("保存"), runtimeBox);
     connect(saveButton, &QPushButton::clicked, this, &SettingsPage::onSaveRuntime);
     runtimeForm->addRow(QString(), saveButton);
-    auto* firstButton = addPage(QStringLiteral("运行参数"), runtimeBox);
 
     // ---- 界面 ----
     auto* interfaceBox = new QGroupBox(QStringLiteral("界面"), this);
@@ -179,8 +190,6 @@ void SettingsPage::buildUi() {
         QStringLiteral("人工复核里鼠标滚轮每一格的缩放幅度（重启前即时生效）"));
     interfaceForm->addRow(QStringLiteral("缩放步长"), spinZoomStep_);
     connect(spinZoomStep_, &QSpinBox::valueChanged, this, &SettingsPage::onZoomStepChanged);
-
-    addPage(QStringLiteral("界面"), interfaceBox);
 
     // ---- 模型管理 ----
     auto* modelBox = new QGroupBox(QStringLiteral("模型管理"), this);
@@ -210,7 +219,6 @@ void SettingsPage::buildUi() {
     modelButtons->addWidget(deleteButton);
     modelButtons->addStretch(1);
     modelLayout->addLayout(modelButtons);
-    addPage(QStringLiteral("模型管理"), modelBox);
 
     // ---- 缺陷类别 ----
     auto* classBox = new QGroupBox(QStringLiteral("缺陷类别"), this);
@@ -226,7 +234,6 @@ void SettingsPage::buildUi() {
     auto* classButton = new QPushButton(QStringLiteral("编辑选中类别"), classBox);
     connect(classButton, &QPushButton::clicked, this, &SettingsPage::onEditDefectClass);
     classLayout->addWidget(classButton);
-    addPage(QStringLiteral("缺陷类别"), classBox);
 
     // ---- 评定配置与判据 ----
     auto* ruleBox = new QGroupBox(QStringLiteral("评定配置与判据"), this);
@@ -261,7 +268,6 @@ void SettingsPage::buildUi() {
     ruleButtons->addWidget(delRule);
     ruleButtons->addStretch(1);
     ruleLayout->addLayout(ruleButtons);
-    addPage(QStringLiteral("评定判据"), ruleBox);
 
     // ---- 快捷键 ----
     auto* shortcutBox = new QGroupBox(QStringLiteral("快捷键"), this);
@@ -294,7 +300,6 @@ void SettingsPage::buildUi() {
     shortcutButtons->addWidget(resetShortcuts);
     shortcutButtons->addStretch(1);
     shortcutLayout->addLayout(shortcutButtons);
-    addPage(QStringLiteral("快捷键"), shortcutBox);
 
     // ---- 数据 ----
     auto* dataBox = new QGroupBox(QStringLiteral("数据"), this);
@@ -314,7 +319,18 @@ void SettingsPage::buildUi() {
     dataButtons->addWidget(changeData);
     dataButtons->addStretch(1);
     dataLayout->addLayout(dataButtons);
+
+    // ---- 组装成四个子模块 ----
+    // 顺序：参数、标准、数据、界面。
+    //   参数  = 运行参数 + 模型管理
+    //   标准  = 缺陷类别 + 评定判据
+    //   数据  = 数据统计 / 目录
+    //   界面  = 界面主题 / 缩放 + 快捷键
+    QPushButton* firstButton =
+        addPage(QStringLiteral("参数"), combine({runtimeBox, modelBox}));
+    addPage(QStringLiteral("标准"), combine({classBox, ruleBox}));
     addPage(QStringLiteral("数据"), dataBox);
+    addPage(QStringLiteral("界面"), combine({interfaceBox, shortcutBox}));
 
     // 默认停在第一页。
     if (firstButton != nullptr) firstButton->setChecked(true);

@@ -1657,8 +1657,9 @@ void DrGuiTest::everyGlyphRendersSomething() {
         IconFactory::Glyph::kPan,
         IconFactory::Glyph::kDrawBox,
         IconFactory::Glyph::kRuler,
+        IconFactory::Glyph::kCalibrate,
     };
-    QCOMPARE(glyphs.size(), 13);  ///< 与 ToolBarBuilder 的动作数一致
+    QCOMPARE(glyphs.size(), 14);  ///< 与 ToolBarBuilder 的动作数一致
 
     for (IconFactory::Glyph glyph : glyphs) {
         // 每个输出尺寸都要有内容：16px 上画不出东西的图标在菜单里是空白，
@@ -1698,7 +1699,7 @@ void DrGuiTest::glyphsAreDistinct() {
         IconFactory::Glyph::kRotateCcw,  IconFactory::Glyph::kRotateCw,
         IconFactory::Glyph::kTags,       IconFactory::Glyph::kExportImage,
         IconFactory::Glyph::kPan,        IconFactory::Glyph::kDrawBox,
-        IconFactory::Glyph::kRuler,
+        IconFactory::Glyph::kRuler,      IconFactory::Glyph::kCalibrate,
     };
     for (IconFactory::Glyph glyph : glyphs) {
         const QImage image = IconFactory::render(glyph, 24, color).toImage();
@@ -1707,11 +1708,11 @@ void DrGuiTest::glyphsAreDistinct() {
         fingerprints.insert(QByteArray(reinterpret_cast<const char*>(image.constBits()),
                                        int(image.sizeInBytes())));
     }
-    // ⚠️ 不要求 13 个全不同：kContrastUp / kContrastDown 只差一个 +/−，
+    // ⚠️ 不要求 14 个全不同：kContrastUp / kContrastDown 只差一个 +/−，
     //    本就是一对（互斥的增减），画得几乎一样是**对的**。
     //    但至少要能分出 10 组以上，否则就是成片复制。
     QVERIFY2(fingerprints.size() >= 10,
-             qPrintable(QStringLiteral("13 个字形只有 %1 种图像 —— 有动作在共用图标")
+             qPrintable(QStringLiteral("14 个字形只有 %1 种图像 —— 有动作在共用图标")
                             .arg(fingerprints.size())));
 }
 

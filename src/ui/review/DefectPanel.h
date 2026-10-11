@@ -1,7 +1,7 @@
 // 复核面板（属性面板「缺陷复核」页签的内容）。
 //
 // 布局（右栏只此一块）：
-//   1. 缺陷列表 —— 表格 + 一行影像级小按钮（间距标定 / 导入）
+//   1. 缺陷列表 —— 表格（间距标定已移到顶部工具栏；导入入口已移除）
 //   2. 确认修改 —— 未确认计数 +「确认修改」按钮
 //   3. 质量等级 —— 评片标准 + 评定结论 + 规则建议 + 确认评定
 //
@@ -117,8 +117,10 @@ public:
     bool restoreDefectAt(int index, const QString& reason);
 
     /// 追加一条人工缺陷（补录漏检）—— 暂存，返回临时 id（负数）。
+    /// @param severity 复核对话框里选的等级；nullopt = 未定级。
     qint64 addDefect(const QString& className, const dr::DefectOverlay& viewBox,
-                     const QString& comment);
+                     const QString& comment,
+                     std::optional<int> severity = std::nullopt);
 
     /// 复制第 index 条缺陷（偏移几像素落下）—— 暂存。
     void duplicateDefect(int index);
@@ -145,8 +147,6 @@ signals:
     void listRowClicked(int index);
     void defectsChanged();
     void gradeConfirmed();
-    void calibrateRequested();
-    void importRequested();
     void exportRequested();
     void statusMessage(const QString& text);
     void overlayOpacityChanged(int percent);
@@ -161,8 +161,6 @@ private slots:
     void onShowDeletedToggled(bool checked);
     void onFilterChanged();
     void onHideOverlaysToggled(bool checked);
-    void onCalibrate();
-    void onImport();
     void onExport();
     void onUndoStackChanged();
 

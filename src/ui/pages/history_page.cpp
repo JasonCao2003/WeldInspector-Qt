@@ -187,27 +187,22 @@ void HistoryPage::buildUi() {
     root->addLayout(pagerRow);
 
     // ---- 操作条 ----
+    // 只留「删除（软删）/ 导出JSON / 导出 CSV」。原「人工复核」入口与
+    // 「恢复选中」按钮已移除：进复核走双击行，「恢复」当前不做。
     auto* actionRow = new QHBoxLayout();
-    buttonReview_ = new QPushButton(QStringLiteral("人工复核"), this);
-    buttonDelete_ = new QPushButton(QStringLiteral("软删除选中"), this);
-    buttonDelete_->setToolTip(QStringLiteral("软删除选中的影像（Ctrl / Shift 可多选）；"
+    buttonDelete_ = new QPushButton(QStringLiteral("删除"), this);
+    buttonDelete_->setToolTip(QStringLiteral("删除选中的影像（Ctrl / Shift 可多选）；"
                                              "缺陷一并标记删除，文件保留"));
-    buttonRestore_ = new QPushButton(QStringLiteral("恢复选中"), this);
-    buttonRestore_->setToolTip(QStringLiteral("恢复选中的已删除影像"));
-    auto* buttonExportBatch = new QPushButton(QStringLiteral("批量导出（图 + JSON）"), this);
+    auto* buttonExportBatch = new QPushButton(QStringLiteral("导出JSON"), this);
     buttonExportBatch->setToolTip(QStringLiteral(
         "把选中（未选则当前筛选全部）影像导出为「图片 + 同名评定 JSON」到一个目录"));
     auto* buttonCsv = new QPushButton(QStringLiteral("导出 CSV"), this);
 
-    connect(buttonReview_, &QPushButton::clicked, this, &HistoryPage::onGotoReview);
     connect(buttonDelete_, &QPushButton::clicked, this, &HistoryPage::onSoftDelete);
-    connect(buttonRestore_, &QPushButton::clicked, this, &HistoryPage::onRestore);
     connect(buttonExportBatch, &QPushButton::clicked, this, &HistoryPage::onExportBatch);
     connect(buttonCsv, &QPushButton::clicked, this, &HistoryPage::onExportCsv);
 
-    actionRow->addWidget(buttonReview_);
     actionRow->addWidget(buttonDelete_);
-    actionRow->addWidget(buttonRestore_);
     actionRow->addStretch(1);
     actionRow->addWidget(buttonExportBatch);
     actionRow->addWidget(buttonCsv);
@@ -404,15 +399,6 @@ QVector<qint64> HistoryPage::selectedImageIds() const {
     return ids;
 }
 
-void HistoryPage::onGotoReview() {
-    const qint64 imageId = imageIdAt(table_, table_->currentRow());
-    if (imageId <= 0) {
-        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一条记录。"));
-        return;
-    }
-    mw_->gotoReviewImage(imageId);
-}
-
 void HistoryPage::onSoftDelete() {
     const QVector<qint64> ids = selectedImageIds();
     if (ids.isEmpty()) {
@@ -426,7 +412,7 @@ void HistoryPage::onSoftDelete() {
             : QStringLiteral("删除选中的 %1 条影像？它们名下的有效缺陷会一并标记为"
                              "已删除，文件仍保留在磁盘上。")
                   .arg(ids.size());
-    if (QMessageBox::question(this, QStringLiteral("确认软删除"), message) !=
+    if (QMessageBox::question(this, QStringLiteral("确认删除"), message) !=
         QMessageBox::StandardButton::Yes)
         return;
 
@@ -442,27 +428,6 @@ void HistoryPage::onSoftDelete() {
     }
     Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
                            QStringLiteral("软删除影像 %1 条").arg(done));
-    applyFilters();
-}
-
-void HistoryPage::onRestore() {
-    const QVector<qint64> ids = selectedImageIds();
-    if (ids.isEmpty()) {
-        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择记录。"));
-        return;
-    }
-    int done = 0;
-    try {
-        for (qint64 imageId : ids) {
-            repo_->restoreImage(imageId);
-            ++done;
-        }
-    } catch (const std::exception& error) {
-        QMessageBox::warning(this, QStringLiteral("恢复失败"),
-                             QString::fromUtf8(error.what()));
-    }
-    Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
-                           QStringLiteral("恢复影像 %1 条").arg(done));
     applyFilters();
 }
 

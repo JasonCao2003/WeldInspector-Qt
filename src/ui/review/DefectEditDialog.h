@@ -1,4 +1,7 @@
-// 复核操作对话框（点击画布上的缺陷时弹出）。
+// 复核操作对话框。两个入口共用同一个对话框：
+//   * 点击画布上**已有**的缺陷 → 改类别 / 等级 / 备注，或删除 / 恢复；
+//   * 画布上**框选补录**新缺陷 → 点完框立刻弹这个（标题「新增漏检」，
+//     不显示删除 / 恢复，主按钮是「新增」）。
 //
 // 从 DefectPanel 的「复核操作」分组抽出。抽出的原因：
 //   * 右栏只保留「缺陷列表 + 质量等级」，逐条改缺陷的控件不再常驻；
@@ -28,7 +31,7 @@ public:
     /// 用户按了哪个动作按钮。
     enum class Action {
         kNone,
-        kSave,     ///< 保存类别 / 等级 / 备注改动
+        kSave,     ///< 保存（已有缺陷）或新增（补录）—— 都走 accept()
         kDelete,   ///< 删除（软删，进审计）
         kRestore,  ///< 恢复被软删的缺陷
     };
@@ -43,8 +46,11 @@ public:
     /// @param classNames 可选的缺陷类别名（取自 defect_class）。
     /// @param initial    当前缺陷的字段值。
     /// @param deleted    该缺陷是否已被软删（已删时只允许「恢复」）。
+    /// @param parent     父窗口。
+    /// @param creatingNew 补录新缺陷：不显示「删除误检 / 恢复」，主按钮为
+    ///                    「新增」，标题为「新增漏检」。
     DefectEditDialog(const QStringList& classNames, const Initial& initial, bool deleted,
-                     QWidget* parent = nullptr);
+                     QWidget* parent = nullptr, bool creatingNew = false);
 
     Action action() const { return action_; }
     QString className() const;

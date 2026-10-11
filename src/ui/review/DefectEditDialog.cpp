@@ -19,9 +19,9 @@ constexpr int kReviewSeverities[] = {1, 2, 3, 4};
 }  // namespace
 
 DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial& initial,
-                                   bool deleted, QWidget* parent)
+                                   bool deleted, QWidget* parent, bool creatingNew)
     : QDialog(parent) {
-    setWindowTitle(QStringLiteral("复核操作"));
+    setWindowTitle(creatingNew ? QStringLiteral("新增漏检") : QStringLiteral("复核操作"));
     setModal(true);
 
     auto* root = new QVBoxLayout(this);
@@ -79,7 +79,8 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
     textReason_->setEnabled(!deleted);
 
     auto* buttons = new QHBoxLayout;
-    auto* save = new QPushButton(QStringLiteral("保存修改"), this);
+    auto* save = new QPushButton(creatingNew ? QStringLiteral("新增")
+                                             : QStringLiteral("保存修改"), this);
     save->setObjectName(QStringLiteral("primaryButton"));
     save->setEnabled(!deleted);
     connect(save, &QPushButton::clicked, this, [this] {
@@ -88,24 +89,28 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
     });
     buttons->addWidget(save);
 
-    auto* remove = new QPushButton(QStringLiteral("删除误检"), this);
-    remove->setEnabled(!deleted);
-    connect(remove, &QPushButton::clicked, this, [this] {
-        action_ = Action::kDelete;
-        accept();
-    });
-    buttons->addWidget(remove);
+    // 删除 / 恢复只对**已有的**缺陷有意义；补录新缺陷时这两个按钮会误导。
+    if (!creatingNew) {
+        auto* remove = new QPushButton(QStringLiteral("删除误检"), this);
+        remove->setEnabled(!deleted);
+        connect(remove, &QPushButton::clicked, this, [this] {
+            action_ = Action::kDelete;
+            accept();
+        });
+        buttons->addWidget(remove);
 
-    auto* restore = new QPushButton(QStringLiteral("恢复"), this);
-    restore->setEnabled(deleted);
-    connect(restore, &QPushButton::clicked, this, [this] {
-        action_ = Action::kRestore;
-        accept();
-    });
-    buttons->addWidget(restore);
+        auto* restore = new QPushButton(QStringLiteral("恢复"), this);
+        restore->setEnabled(deleted);
+        connect(restore, &QPushButton::clicked, this, [this] {
+            action_ = Action::kRestore;
+            accept();
+        });
+        buttons->addWidget(restore);
+    }
 
     buttons->addStretch(1);
-    auto* cancel = new QPushButton(QStringLiteral("关闭"), this);
+    auto* cancel = new QPushButton(creatingNew ? QStringLiteral("取消")
+                                               : QStringLiteral("关闭"), this);
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     buttons->addWidget(cancel);
 

@@ -69,7 +69,7 @@ void ReviewPageTest::toolBarsAreInLayoutAndVisible() {
     ReviewPage* page = window.reviewPage();
     QVERIFY(page != nullptr);
 
-    // ⚠️ 只有**一行**。裁剪到 13 项后放得下，两行会让画布白白少一行高度。
+    // ⚠️ 只有**一行**。裁剪到 14 项后放得下，两行会让画布白白少一行高度。
     const QList<QToolBar*> bars = page->toolBars();
     QCOMPARE(bars.size(), 1);
     for (QToolBar* bar : bars) {
@@ -134,7 +134,7 @@ void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
     const QList<QToolBar*> bars = page->toolBars();
     const dr::ToolBarBuilder::Actions& actions = page->actions();
 
-    // 视图 / 显示 / 导出类：10 项。
+    // 视图 / 标定 / 导出类：11 项。
     int viewCount = 0;
     const QList<QAction*> viewActions = {
         actions.view.fitInView,         actions.view.reset,
@@ -142,6 +142,7 @@ void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
         actions.view.invert,            actions.view.mirrorHorizontal,
         actions.view.rotateCcw,         actions.view.rotateCw,
         actions.view.dicomTagInfo,      actions.view.saveAs,
+        actions.view.calibrate,
     };
     for (QAction* action : viewActions) {
         QVERIFY2(action != nullptr, "视图类有动作未创建");
@@ -335,14 +336,16 @@ void ReviewPageTest::exportHasASingleEntryPoint() {
                                 .arg(button->text())));
     }
 
-    // 2) 菜单里那一项也必须是「另存为」语义，而不是「只导 labelme JSON」。
+    // 2) 唯一的导出入口是人工复核工具栏上的「另存为」—— 它一次写出
+    //    图片 + 同名标注 JSON。顶部已无「文件」菜单。
     //    文案写错比没有入口更糟：用户会以为自己只导出了标注。
-    QAction* exportAction = window.findChild<QAction*>(QStringLiteral("SaveAsImage"));
-    QVERIFY2(exportAction != nullptr, "菜单里找不到「另存为图片 + 标注 JSON」");
+    QAction* exportAction = window.findChild<QAction*>(QStringLiteral("SaveAs"));
+    QVERIFY2(exportAction != nullptr, "复核工具栏里找不到「另存为」动作");
     QVERIFY2(!exportAction->text().contains(QStringLiteral("labelme")),
-             qPrintable(QStringLiteral("菜单项还在说只导 labelme：「%1」")
+             qPrintable(QStringLiteral("另存为按钮还在说只导 labelme：「%1」")
                             .arg(exportAction->text())));
-    QVERIFY(exportAction->text().contains(QStringLiteral("JSON")));
+    // tooltip 里写明会同时导出图片与标注 JSON。
+    QVERIFY(exportAction->toolTip().contains(QStringLiteral("JSON")));
 
     // 3) 没打开影像时点它不能崩，且要给出可操作的提示。
     QSignalSpy status(&window, &MainWindow::uiStatusMessage);

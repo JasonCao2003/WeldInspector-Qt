@@ -23,6 +23,7 @@
 //   kPan              四向十字箭头
 //   kDrawBox          虚线框 + 起手十字
 //   kRuler            刻度尺
+//   kCalibrate        尺寸线（两端箭头 + 端线，量取一段已知长度）
 #pragma once
 
 #include <QColor>
@@ -49,6 +50,7 @@ public:
         kPan,               ///< 拖动画布
         kDrawBox,           ///< 框选区域
         kRuler,             ///< 直尺
+        kCalibrate,         ///< 间距标定
     };
 
     /// 生成图标。

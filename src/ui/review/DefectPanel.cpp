@@ -159,20 +159,6 @@ void DefectPanel::buildUi() {
     connect(table_, &QTableWidget::cellDoubleClicked, this, &DefectPanel::onRowDoubleClicked);
     defectsLayout->addWidget(table_);
 
-    auto* opsRow = new QHBoxLayout;
-    opsRow->setSpacing(4);
-    auto* buttonCalibrate = new QPushButton(QStringLiteral("间距标定"), groupDefects);
-    buttonCalibrate->setToolTip(QStringLiteral("像素间距标定：在图上拉一条已知长度的"
-                                               "参考线，换算 mm/px 并回算全部缺陷尺寸"));
-    connect(buttonCalibrate, &QPushButton::clicked, this, &DefectPanel::onCalibrate);
-    auto* buttonImport = new QPushButton(QStringLiteral("导入"), groupDefects);
-    buttonImport->setToolTip(QStringLiteral("导入 labelme JSON 或评定文件里的缺陷"));
-    connect(buttonImport, &QPushButton::clicked, this, &DefectPanel::onImport);
-    opsRow->addWidget(buttonCalibrate);
-    opsRow->addWidget(buttonImport);
-    opsRow->addStretch(1);
-    defectsLayout->addLayout(opsRow);
-
     root->addWidget(groupDefects, 1);
 
     // -- 确认修改 ----------------------------------------------------------
@@ -406,20 +392,14 @@ void DefectPanel::refreshTable() {
     // 未确认状态提示 + 按钮可用性。
     const bool pending = hasPendingChanges();
     if (labelPending_ != nullptr) {
-        labelPending_->setText(pending ? QStringLiteral("<b style='color:#e6a23c'>有未确认的修改</b>")
-                                       : QStringLiteral("已与数据库一致"));
+        labelPending_->setText(pending ? QStringLiteral("<b style='color:#e6a23c'>未保存</b>")
+                                       : QStringLiteral("已保存"));
     }
     if (buttonConfirmChanges_ != nullptr) buttonConfirmChanges_->setEnabled(pending);
 
-    const QVariant calibrated = record_.value(QStringLiteral("pixel_size_mm"));
-    const bool calibratedOk = calibrated.isValid() && !calibrated.isNull() &&
-                              calibrated.toDouble() > 0.0;
-    labelStatus_->setText(
-        QStringLiteral("%1　有效缺陷：%2　标定：%3")
-            .arg(record_.value(QStringLiteral("file_name")).toString())
-            .arg(active)
-            .arg(calibratedOk ? QStringLiteral("%1 mm/px").arg(calibrated.toDouble(), 0, 'f', 6)
-                              : QStringLiteral("未标定（尺寸与黑度不可信）")));
+    // 右栏最上面只显示缺陷个数。文件名与标定状态不再占这一行 ——
+    // 「未标定」的提示在底部状态栏也有（见 ReviewPage / MainWindow）。
+    labelStatus_->setText(QStringLiteral("缺陷：%1").arg(active));
 }
 
 QVector<dr::DefectOverlay> DefectPanel::toOverlays(const dr::PixelSpacing* spacing) const {
@@ -869,15 +849,6 @@ void DefectPanel::onHideOverlaysToggled(bool checked) {
     emit defectsChanged();
 }
 
-void DefectPanel::onCalibrate() {
-    if (imageId_ <= 0) {
-        emit statusMessage(QStringLiteral("请先选择一张影像"));
-        return;
-    }
-    emit calibrateRequested();
-}
-
-void DefectPanel::onImport() { emit importRequested(); }
 void DefectPanel::onExport() { emit exportRequested(); }
 
 // -- 画布交互的暂存入口 -------------------------------------------------------
@@ -942,7 +913,7 @@ bool DefectPanel::restoreDefectAt(int index, const QString& reason) {
 }
 
 qint64 DefectPanel::addDefect(const QString& className, const dr::DefectOverlay& viewBox,
-                              const QString& comment) {
+                              const QString& comment, std::optional<int> severity) {
     if (imageId_ <= 0) return 0;
 
     const dr::DefectOverlay inDataSpace =
@@ -968,6 +939,8 @@ qint64 DefectPanel::addDefect(const QString& className, const dr::DefectOverlay&
     setBoxFields(row, box);
     row.insert(QStringLiteral("reason"),
                comment.isEmpty() ? QStringLiteral("复核补录漏检") : comment);
+    // 等级由复核对话框选；没选就是未定级（不写关键字，落库时视为 NULL）。
+    if (severity.has_value()) row.insert(QStringLiteral("severity_level"), *severity);
 
     QVector<QVariantMap> after = defects_;
     after.append(row);

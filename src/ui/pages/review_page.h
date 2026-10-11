@@ -2,7 +2,7 @@
 //
 // ## 布局：两栏
 //
-//   ┌─ 单行工具栏：13 项（看图 / 调图 / 画布操作 / 导出与元数据）──────┐
+//   ┌─ 单行工具栏：14 项（看图 / 调图 / 画布操作 / 标定与导出）───────┐
 //   ├────────────────────────────────────────────────┬──────────────┤
 //   │   ImageCanvas（DR）                            │ 缺陷列表      │
 //   │   16bit + W/L + 测距 + 缺陷叠加框               │ 质量等级      │
@@ -94,7 +94,7 @@ public:
     void onEntered(bool hasRequestedImage);
 
     /// 「另存为」：导出 PNG / JPEG / BMP / TIFF + 同名 labelme JSON。
-    /// 菜单「导出」与右栏面板的「导出」按钮都走这里。
+    /// 工具栏的「另存为」与面板的导出请求都走这里。
     void exportCurrent() { onExportAs(); }
 
     /// 当前正在复核的影像 id；0 = 什么都没有（直接点导航进来的状态）。
@@ -168,7 +168,6 @@ private slots:
     void onDefectsChanged();
     void onGradeConfirmed();
     void onCalibrateRequested();
-    void onImportRequested();
 
     // -- 工具类（第 2 行工具栏）-------------------------------------------
     void onToolTriggered(QAction* action);

@@ -98,20 +98,6 @@ public:
     /// 毫无反应强。
     void gotoReviewImage(qint64 imageId);
 
-    /// 另存为：图片（PNG / JPEG / BMP / TIFF）+ 同名标注 JSON。
-    ///
-    /// ⚠️ 这是**唯一**的导出入口，转给人工复核的「另存为」—— 它持有用户
-    /// 的全部人工修正，而且一次写出图片 + JSON。
-    ///
-    /// 原先的做法是「复核页在时走复核页，否则退回智能评片页」，而那条
-    /// 退路只导 JSON 不导图。放在同一个菜单项下、名字也一样，用户拿到
-    /// 哪一份全看当时停在哪个页面上 —— 这类「同名不同物」的重复入口
-    /// 比没有入口更糟，已删除。
-    void saveAs();
-
-    /// 在系统文件管理器里打开日志目录。
-    void openLogsDirectory();
-
     /// 加载（或热切换）ONNX 模型。
     ///
     /// @param onnxPath ONNX 的绝对路径。
@@ -147,7 +133,6 @@ private slots:
     void openLogs();
 
     void showAbout();
-    void importImages();
 
 private:
     /// 某一页在左侧导航里的行号；不在导航里（设置 / 日志）返回 -1。

@@ -30,7 +30,6 @@
 #include "app/config.h"
 #include "app/logging.h"
 #include "app/ui_settings.h"
-#include "core/labelme_json.h"
 #include "core/review_document.h"
 #include "core/rules.h"
 #include "db/database.h"
@@ -41,6 +40,7 @@
 #include "dr/ui/TagViewerDialog.h"
 #include "dr/ui/Theme.h"
 #include "ui/export_options_dialog.h"
+#include "ui/review/DefectEditDialog.h"
 #include "ui/review/DefectFields.h"
 #include "ui/review/DefectPanel.h"
 #include "ui/main_window.h"
@@ -202,6 +202,7 @@ void ReviewPage::connectToolBars() {
     bind(view.rotateCw, &ReviewPage::onRotateCw);
     bind(view.dicomTagInfo, &ReviewPage::onShowTags);
     bind(view.saveAs, &ReviewPage::onExportAs);
+    bind(view.calibrate, &ReviewPage::onCalibrateRequested);
 
     // -- 第二行：画布操作（3 项）------------------------------------------
     // ⚠️ 直尺用 toggled 而**不是** triggered：它是可勾选的开关，
@@ -295,9 +296,6 @@ void ReviewPage::connectPanels() {
             [this](int) { clearActiveTool(); });
     connect(defectPanel_, &DefectPanel::defectsChanged, this, &ReviewPage::onDefectsChanged);
     connect(defectPanel_, &DefectPanel::gradeConfirmed, this, &ReviewPage::onGradeConfirmed);
-    connect(defectPanel_, &DefectPanel::calibrateRequested, this,
-            &ReviewPage::onCalibrateRequested);
-    connect(defectPanel_, &DefectPanel::importRequested, this, &ReviewPage::onImportRequested);
     connect(defectPanel_, &DefectPanel::exportRequested, this, &ReviewPage::exportCurrent);
     connect(defectPanel_, &DefectPanel::statusMessage, this, &ReviewPage::statusMessage);
     connect(defectPanel_, &DefectPanel::overlayOpacityChanged, this, [this](int percent) {
@@ -673,30 +671,47 @@ void ReviewPage::onCanvasOverlayDrawn(const QPointF& topLeft, const QPointF& bot
     box.yMax = std::max(inDataSpace.cornerA.y(), inDataSpace.cornerB.y());
     if (box.xMax <= box.xMin || box.yMax <= box.yMin) return;
 
-    // 选类别。候选取自当前影像上已出现的类别 —— 多数片子缺陷类型一致，
-    // 比弹一个空对话框快得多。
-    QStringList candidates;
-    for (const dr::DefectOverlay& overlay : defectPanel_->toOverlays(nullptr)) {
-        if (!overlay.label.isEmpty() && !candidates.contains(overlay.label)) {
-            candidates << overlay.label;
+    // 类别候选取自「设置 → 缺陷类别」（defect_class，只列启用中的）。
+    QStringList classNames;
+    if (repo_ != nullptr) {
+        try {
+            for (const QVariantMap& row : repo_->listDefectClasses()) {
+                const QString name = row.value(QStringLiteral("name")).toString();
+                if (!name.isEmpty() && !classNames.contains(name)) classNames << name;
+            }
+        } catch (const std::exception& error) {
+            Logger::instance().app(QStringLiteral("WARNING"), QString::fromLatin1(kLogger),
+                                   QStringLiteral("读取缺陷类别失败：%1")
+                                       .arg(QString::fromUtf8(error.what())));
         }
     }
-    if (candidates.isEmpty()) candidates << QStringLiteral("未分类");
 
-    bool accepted = false;
-    const QString className =
-        QInputDialog::getItem(this, QStringLiteral("新增漏检"), QStringLiteral("缺陷类别"), candidates, 0, true,
-                              &accepted);
-    if (!accepted || className.isEmpty()) {
+    // 弹**完整**对话框（和点已有缺陷用的是同一个）：类别选、等级选、备注可填。
+    // ⚠️ 类别只让选不让手填：类别名要与 defect_class 逐字一致，落库时才能
+    //    反查到 class_id；手填的名字对不上，之后按类别过滤 / 统计都会漏掉它。
+    //    新类别请到「设置 → 缺陷类别」里维护。
+    DefectEditDialog::Initial initial;
+    if (!classNames.isEmpty()) initial.className = classNames.first();
+    DefectEditDialog dialog(classNames, initial, /*deleted=*/false, this,
+                            /*creatingNew=*/true);
+    if (dialog.exec() != QDialog::Accepted ||
+        dialog.action() != DefectEditDialog::Action::kSave) {
         emit statusMessage(QStringLiteral("已取消新增"));
         return;
     }
+    const QString className = dialog.className();
+    if (className.isEmpty()) {
+        emit statusMessage(QStringLiteral("请先选择缺陷类别"));
+        return;
+    }
+    const std::optional<int> severity = dialog.severity();
+    const QString reason = dialog.reason();
 
     // ⚠️ 局部变量别叫 box：同文件里还有 weld::DefectBox，会撞名。
     dr::DefectOverlay viewBox;
     viewBox.cornerA = topLeft;
     viewBox.cornerB = bottomRight;
-    if (defectPanel_->addDefect(className, viewBox, QStringLiteral("画布补录漏检")) == 0) return;
+    if (defectPanel_->addDefect(className, viewBox, reason, severity) == 0) return;
 
     refreshOverlays();
     onDefectsChanged();
@@ -960,117 +975,6 @@ void ReviewPage::onSpacingLineDrawn(double pixelLength) {
                            .arg(millimeters, 0, 'f', 3)
                            .arg(millimetersPerPixel, 0, 'f', 6)
                            .arg(updated));
-}
-
-void ReviewPage::onImportRequested() {
-    if (repo_ == nullptr || imageId_ <= 0) {
-        emit statusMessage(QStringLiteral("请先选择一张影像"));
-        return;
-    }
-    // 导入会整批落库并重置暂存基线 —— 先处理未确认改动。
-    if (!resolvePendingChanges(QStringLiteral("导入"))) return;
-    const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("载入评定信息"), QString(), QStringLiteral("评定 JSON (*.json)"));
-    if (path.isEmpty()) return;
-
-    // ⚠️ 两条读取路径，缺一不可：
-    //    1) 完整评定文档 —— 我们「另存为」写出来的文件，带评片表单与视图状态；
-    //    2) labelme 最小集 —— labelme 本体或别的工具导出的文件，只有 shapes。
-    //    只用 1) 会读不了外部标注；只用 2) 会丢掉自己写出去的表单。
-    ReviewDocument document;
-    bool asFullDocument = readReviewDocument(path, &document);
-
-    QVector<LabelmeShape> shapes;
-    if (document.shapes.isEmpty()) {
-        try {
-            shapes = readLabelme(path);
-        } catch (const std::exception& error) {
-            QMessageBox::warning(this, QStringLiteral("导入失败"), QString::fromUtf8(error.what()));
-            return;
-        }
-    }
-
-    // 告警要**显示**出来。静默吞掉的话，用户面对「导入成功但少了 3 条」
-    // 只能自己猜哪 3 条。
-    if (!document.warnings.isEmpty()) {
-        QMessageBox::information(
-            this, QStringLiteral("载入评定信息"),
-            QStringLiteral("文件已加载，但有以下需要注意的地方：\n\n%1")
-                .arg(QStringLiteral("· ") + document.warnings.join(QStringLiteral("\n· "))));
-    }
-
-    const int total = document.shapes.isEmpty() ? shapes.size() : document.shapes.size();
-    if (total == 0) {
-        emit statusMessage(QStringLiteral("文件里没有可导入的标注"));
-        if (!asFullDocument) return;
-        return;
-    }
-
-    int added = 0;
-    if (!document.shapes.isEmpty()) {
-        for (const ReviewShape& shape : document.shapes) {
-            DefectBox box;
-            box.xMin = shape.xMin;
-            box.yMin = shape.yMin;
-            box.xMax = shape.xMax;
-            box.yMax = shape.yMax;
-            if (box.xMax <= box.xMin || box.yMax <= box.yMin) continue;
-            try {
-                repo_->addManualDefect(imageId_,
-                                       shape.label.isEmpty() ? QStringLiteral("未分类") : shape.label,
-                                       box, std::nullopt,
-                                       shape.quality.isEmpty()
-                                           ? std::optional<int>()
-                                           : std::optional<int>(shape.quality.toInt()),
-                                       std::optional<bool>(),
-                                       QStringLiteral("评定文件导入"), QString());
-                ++added;
-            } catch (const std::exception&) {
-                // 单条失败不中断整批 —— 导入 200 条时不该因为第 7 条坏
-                // 就丢掉前 6 条。
-            }
-        }
-    } else {
-        for (const LabelmeShape& shape : shapes) {
-            DefectBox box;
-            box.xMin = shape.xMin;
-            box.yMin = shape.yMin;
-            box.xMax = shape.xMax;
-            box.yMax = shape.yMax;
-            if (box.xMax <= box.xMin || box.yMax <= box.yMin) continue;
-            try {
-                repo_->addManualDefect(imageId_,
-                                       shape.label.isEmpty() ? QStringLiteral("未分类") : shape.label,
-                                       box, std::nullopt, std::nullopt, std::nullopt,
-                                       QStringLiteral("labelme 导入"), QString());
-                ++added;
-            } catch (const std::exception&) {
-            }
-        }
-    }
-    if (added > 0) repo_->refreshDefectCount(imageId_);
-
-    // 评片表单与视图状态：只在完整文档里有。
-    if (asFullDocument) {
-        importedForm_ = document.form;
-        // 评片标准并入「质量等级」框（原「评片信息」页签已移除）。
-        if (!document.form.standard.isEmpty()) {
-            defectPanel_->setStandard(document.form.standard);
-        }
-        // 评定结论由「质量等级」下拉承载。文里的 verdict 与 qualityGrade
-        // 同源（见 buildReviewDocument），统一恢复到 grade。
-        defectPanel_->setGrade(document.form.qualityGrade.isEmpty()
-                                   ? document.form.verdict
-                                   : document.form.qualityGrade);
-        // ⚠️ 视图状态要还原。评审结论与「当时看到的窗宽窗位」是绑定的，
-        //    载入后停在别的灰度上，回看的人会对不上结论。
-        applyReviewViewState(document.view);
-    }
-
-    defectPanel_->reloadDefects();
-    refreshOverlays();
-    onDefectsChanged();
-    emit statusMessage(QStringLiteral("载入完成：新增 %1 / 共 %2 条标注").arg(added).arg(total));
 }
 
 void ReviewPage::onGradeConfirmed() {

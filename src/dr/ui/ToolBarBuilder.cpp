@@ -123,7 +123,7 @@ QList<QToolBar*> ToolBarBuilder::build(QWidget* owner, QWidget* parent, Actions*
     out->toolGroup->setExclusive(true);
 
     // =======================================================================
-    // 单行工具栏（13 项，3 个分组）
+    // 单行工具栏（14 项，4 个分组）
     // =======================================================================
     auto* bar = new QToolBar(QStringLiteral("工具"), parent);
     bar->setObjectName(QStringLiteral("drToolBar"));
@@ -207,7 +207,15 @@ QList<QToolBar*> ToolBarBuilder::build(QWidget* owner, QWidget* parent, Actions*
     out->toolGroup->addAction(tool.ruler);
     bar->addSeparator();
 
-    // -- 分组 4：导出与元数据 -----------------------------------------------
+    // -- 分组 4：标定、导出与元数据 -----------------------------------------
+    // 间距标定原先在右栏「缺陷列表」下方的一个小按钮里，现已提升到工具栏。
+    view.calibrate =
+        addAction(bar, QStringLiteral("CalibrateSpacing"), QStringLiteral("间距标定"),
+                  QStringLiteral("像素间距标定：在图上拉一条已知长度的参考线，"
+                                 "换算 mm/px 并回算全部缺陷尺寸"),
+                  IconFactory::Glyph::kCalibrate,
+                  // 与「顺时针旋转 90°」的 R、工具栏其它键都不撞。
+                  QKeySequence(QStringLiteral("Ctrl+Shift+C")));
     view.dicomTagInfo =
         addAction(bar, QStringLiteral("DicomTagInfo"), QStringLiteral("DICOM 图元数据"), QStringLiteral("查看 DICOM 标签树（支持搜索与复制）"),
                   IconFactory::Glyph::kTags,

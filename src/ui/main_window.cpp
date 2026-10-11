@@ -3,8 +3,6 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
-#include <QDesktopServices>
-#include <QDir>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QKeySequence>
@@ -15,7 +13,6 @@
 #include <QMessageBox>
 #include <QStackedWidget>
 #include <QStatusBar>
-#include <QUrl>
 
 #include "app/config.h"
 #include "app/logging.h"
@@ -47,15 +44,15 @@ constexpr const char* kLogger = "weldinspector.ui.main_window";
 
 /// 导航项：(页号, 显示名, 悬浮提示)。**顺序即左侧列表顺序**。
 ///
-/// ⚠️ 页号显式写出来，不再假设「行号 == 页号」——「设置」页不在左侧导航里
-///    （它挪到了顶部菜单栏），所以导航行数与 kPageCount 不再相等。
+/// ⚠️ 页号显式写出来，不再假设「行号 == 页号」——「设置」/「日志」两页不在
+///    左侧导航里（挪到了顶部按钮），所以导航行数与 kPageCount 不再相等。
 struct NavEntry {
     int page;
     const char* title;
     const char* tip;
 };
 
-// ⚠️「设置」与「日志」都不在左侧导航里（挪到了顶部菜单栏 / 帮助菜单），
+// ⚠️「设置」与「日志」都不在左侧导航里（挪到了顶部按钮），
 //    所以导航行数与 kPageCount 不相等。
 constexpr NavEntry kNavEntries[] = {
     {kPageDetection, "智能评片", "从导入图片到缺陷判定的完整流程"},
@@ -157,67 +154,34 @@ reviewPage_ = new ReviewPage(this);
 }
 
 void MainWindow::setupActions() {
-    QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("文件(&F)"));
-
-    QAction* importAction = new QAction(QStringLiteral("导入图片(&I)..."), this);
-    // 稳定 id：快捷键设置按它存 QSettings。见 ToolBarBuilder::addAction 的注释。
-    importAction->setObjectName(QStringLiteral("ImportImages"));
-    importAction->setShortcut(QKeySequence(QKeySequence::StandardKey::Open));
-    connect(importAction, &QAction::triggered, this, &MainWindow::importImages);
-    fileMenu->addAction(importAction);
-
-    // ⚠️ 文案必须是**它实际做的事**。这一项以前叫「导出当前标注为 labelme
-    //    JSON」，现在走的是人工复核的「另存为」（图片 + JSON）。
-    //    名字不改的话，用户在菜单里点「导出 labelme JSON」，拿到的是
-    //    一张 PNG + 一份 JSON —— 而他会以为自己只导出了标注。
-    QAction* exportAction =
-        new QAction(QStringLiteral("另存为图片 + 标注 JSON(&E)..."), this);
-    exportAction->setObjectName(QStringLiteral("SaveAsImage"));
-    exportAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
-    connect(exportAction, &QAction::triggered, this, &MainWindow::saveAs);
-    fileMenu->addAction(exportAction);
-
-    fileMenu->addSeparator();
-
-    QAction* quitAction = new QAction(QStringLiteral("退出(&Q)"), this);
-    quitAction->setObjectName(QStringLiteral("Quit"));
-    quitAction->setShortcut(QKeySequence(QKeySequence::StandardKey::Quit));
-    connect(quitAction, &QAction::triggered, this, &MainWindow::close);
-    fileMenu->addAction(quitAction);
-
-    // 「设置」放到顶部菜单栏，和「文件 / 帮助」并排（左侧导航不再有这一项）。
-    // 直接 addAction 到菜单栏 → 表现为一个可点击的按钮，而不是一个菜单。
-    QAction* settingsAction =
-        new QAction(QStringLiteral("设置(&S)"), this);
+    // 顶部只有三个**同级**按钮：设置 / 日志 / 关于。
+    //
+    // 原先的「文件」「帮助」两个下拉菜单已移除：
+    //   * 「文件」里的导入 / 另存为 / 退出三项动作整条删除 —— 导入在
+    //     「智能评片」页、另存为在「人工复核」页的工具栏上各有入口，退出
+    //     直接关窗口即可；
+    //   * 「帮助」里的「日志」提升为顶级按钮，「关于」同理；「打开日志
+    //     目录」不再单列（「日志」页底部本就有同名按钮）。
+    //
+    // 直接 addAction 到菜单栏 → 表现为可点击的按钮，而不是下拉菜单。
+    QAction* settingsAction = new QAction(QStringLiteral("设置(&S)"), this);
     settingsAction->setObjectName(QStringLiteral("OpenSettings"));
     settingsAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
     connect(settingsAction, &QAction::triggered, this, &MainWindow::openSettings);
     menuBar()->addAction(settingsAction);
 
-    QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
-
-    // 「日志」页从左侧导航移到帮助菜单（行为与「设置」一致：页面还在，
+    // 「日志」页从左侧导航移到顶部按钮（行为与「设置」一致：页面还在，
     // 只是入口位置变了）。
-    QAction* logsPageAction =
-        new QAction(QStringLiteral("日志(&L)"), this);
+    QAction* logsPageAction = new QAction(QStringLiteral("日志(&L)"), this);
     logsPageAction->setObjectName(QStringLiteral("OpenLogsPage"));
     logsPageAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
     connect(logsPageAction, &QAction::triggered, this, &MainWindow::openLogs);
-    helpMenu->addAction(logsPageAction);
-
-    // ⚠️ 助记符改用 D：与「日志(&L)」在同一菜单里，两个 L 会撞。
-    QAction* logsDirAction =
-        new QAction(QStringLiteral("打开日志目录(&D)"), this);
-    logsDirAction->setObjectName(QStringLiteral("OpenLogs"));
-    connect(logsDirAction, &QAction::triggered, this, &MainWindow::openLogsDirectory);
-    helpMenu->addAction(logsDirAction);
-
-    helpMenu->addSeparator();
+    menuBar()->addAction(logsPageAction);
 
     QAction* aboutAction = new QAction(QStringLiteral("关于(&A)"), this);
     aboutAction->setObjectName(QStringLiteral("About"));
     connect(aboutAction, &QAction::triggered, this, &MainWindow::showAbout);
-    helpMenu->addAction(aboutAction);
+    menuBar()->addAction(aboutAction);
 }
 
 void MainWindow::setupShortcuts() {
@@ -234,19 +198,23 @@ void MainWindow::setupShortcuts() {
                                 actions.view.invert,      actions.view.mirrorHorizontal,
                                 actions.view.rotateCcw,   actions.view.rotateCw,
                                 actions.view.dicomTagInfo, actions.view.saveAs,
+                                actions.view.calibrate,
                                 actions.tool.pan,         actions.tool.reviewBox,
                                 actions.tool.ruler}) {
             shortcuts_->registerAction(action);
         }
     }
 
-    // 菜单动作。
-    if (menuBar() != nullptr) {
-        for (QAction* action : menuBar()->findChildren<QAction*>()) {
-            // 分隔符与子菜单标题不算动作。
-            if (action->isSeparator() || action->menu() != nullptr) continue;
-            shortcuts_->registerAction(action);
-        }
+    // 顶部按钮动作（设置 / 日志 / 关于）。
+    //
+    // ⚠️ 用本窗口的 findChildren 而**不是** menuBar()->findChildren()：
+    //    这些动作的父对象是本窗口（addAction / addMenu 都不会改变 QAction
+    //    的父对象），挂在 menuBar 下找不到它们。
+    //    重复注册由 ShortcutManager::registerAction 挡掉（工具栏动作已先注册）。
+    for (QAction* action : findChildren<QAction*>()) {
+        // 分隔符与子菜单标题不算动作。
+        if (action->isSeparator() || action->menu() != nullptr) continue;
+        shortcuts_->registerAction(action);
     }
 
     // 先把出厂默认定下来，再让用户覆盖盖上去 —— 顺序反了的话
@@ -299,13 +267,6 @@ void MainWindow::showAbout() {
               "单机版焊缝智能评片与人工复核工具。<br>"
               "推理使用 ONNX Runtime，标注兼容 labelme 格式。")
             .arg(kAppName, QString::fromLatin1(kAppVersion)));
-}
-
-void MainWindow::importImages() {
-    // 菜单「导入图片」等价于「切到智能评片页并打开导入对话框」——
-    // 直接复用页面的入口，免得两处各写一份打开逻辑。
-    gotoPage(kPageDetection);
-    detectionPage_->openImportDialog();
 }
 
 int MainWindow::currentPageIndex() const {
@@ -366,31 +327,6 @@ void MainWindow::gotoReviewImage(qint64 imageId) {
 
 void MainWindow::refreshToolbarIcons() {
     if (reviewPage_ != nullptr) reviewPage_->refreshToolbarIcons();
-}
-
-void MainWindow::saveAs() {
-    // ⚠️ **唯一**的导出入口：人工复核的「另存为」。
-    //    人工复核持有全部人工修正（改过的框、改过的等级），而且它一次
-    //    写出图片 + JSON。智能评片页原本还有一个「导出 labelme JSON」
-    //    按钮，只导 JSON 不导图 —— 两个入口导出的东西不一样，
-    //    已删除（见 DetectionPage 里的说明）。
-    //
-    //    没打开影像时 onExportAs() 会给出可操作的提示，这里不再做退路。
-    if (reviewPage_ != nullptr) reviewPage_->exportCurrent();
-}
-
-void MainWindow::openLogsDirectory() {
-    if (logsPage_ != nullptr) {
-        logsPage_->openDir();
-        return;
-    }
-    // 直接调系统文件管理器。目录不存在先建 —— 用户第一次点「打开日志目录」
-    // 就该看到目录，而不是一个「路径不存在」的报错。
-    const QString directory = paths_.logsDir();
-    QDir().mkpath(directory);
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(directory))) {
-        QMessageBox::information(this, QStringLiteral("日志目录"), directory);
-    }
 }
 
 void MainWindow::onPageChanged(int index) {

@@ -16,6 +16,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenuBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -77,7 +78,7 @@ private slots:
     void historyMultiSelectAndBatchDelete();
     void historyPaginationSplitsPages();
     void settingsMovedToMenuBar();
-    void logsMovedToHelpMenu();
+    void logsMovedToTopBar();
     void editingShortcutFromTheTableIsApplied();
     void resettingShortcutsDoesNotRecurse();
     void factoryShortcutsHaveNoConflicts();
@@ -116,12 +117,13 @@ void PagesTest::saveSettingsPageScreenshot() {
     QTest::qWait(200);
 
     // ⚠️ 设置页现在是「顶部按钮 + 子模块堆叠」，「快捷键」不再铺在页面底部。
-    //    先点顶部那个可勾选的「快捷键」按钮切过去，再截图。
+    //    先点顶部那个可勾选、标题为「界面」的按钮（快捷键在「界面」子模块里）
+    //    切过去，再截图。
     SettingsPage* page = fixture.window->findChild<SettingsPage*>();
     if (page != nullptr) {
         const QList<QPushButton*> buttons = page->findChildren<QPushButton*>();
         for (QPushButton* button : buttons) {
-            if (button->isCheckable() && button->text() == QStringLiteral("快捷键")) {
+            if (button->isCheckable() && button->text() == QStringLiteral("界面")) {
                 button->click();
                 break;
             }
@@ -159,7 +161,7 @@ void PagesTest::settingsShortcutTableIsPopulated() {
 
     QTableWidget* table = shortcutTable(page);
     QVERIFY2(table != nullptr, "设置页里没有快捷键表");
-    // 复核台的 13 个动作 + 菜单项都该在里面。
+    // 复核台的 14 个动作 + 菜单项都该在里面。
     QVERIFY2(table->rowCount() >= 13,
              qPrintable(QStringLiteral("快捷键表只有 %1 行").arg(table->rowCount())));
 
@@ -206,8 +208,10 @@ void PagesTest::settingsSubmoduleButtonsSwitch() {
 
     auto* stack = page->findChild<QStackedWidget*>();
     QVERIFY2(stack != nullptr, "设置页没有子模块堆叠");
-    QVERIFY2(stack->count() >= 6,
-             qPrintable(QStringLiteral("设置页子模块只有 %1 个").arg(stack->count())));
+    // 已按需求整合为四个子模块：（界面、快捷键）（运行参数、模型管理）
+    // （缺陷类别、评定判据）（数据）。
+    QVERIFY2(stack->count() == 4,
+             qPrintable(QStringLiteral("设置页子模块应为 4 个，实际 %1 个").arg(stack->count())));
 
     // 顶部的可勾选按钮就是子模块切换按钮，数量应与堆叠页一一对应。
     QList<QPushButton*> nav;
@@ -398,20 +402,34 @@ void PagesTest::settingsMovedToMenuBar() {
     QCOMPARE(fixture.window->currentPageIndex(), int(kPageSettings));
 }
 
-void PagesTest::logsMovedToHelpMenu() {
+void PagesTest::logsMovedToTopBar() {
     WindowFixture fixture;
     QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
 
-    // 「日志」入口在帮助菜单里（动作对象名 OpenLogsPage），触发即打开日志页。
+    // 顶部只剩「设置 / 日志 / 关于」三个**同级**按钮，没有「文件」「帮助」
+    // 两个下拉菜单。
+    const QList<QAction*> top = fixture.window->menuBar()->actions();
+    QCOMPARE(top.size(), 3);
+    for (QAction* action : top) {
+        QVERIFY2(action->menu() == nullptr, "顶部不该再有下拉菜单");
+        QVERIFY2(!action->text().contains(QStringLiteral("文件")),
+                 "顶部不该再有「文件」按钮");
+        QVERIFY2(!action->text().contains(QStringLiteral("帮助")),
+                 "顶部不该再有「帮助」按钮");
+    }
+
+    // 「日志」入口在顶部按钮里（动作对象名 OpenLogsPage），触发即打开日志页。
     QAction* logsAction =
         fixture.window->findChild<QAction*>(QStringLiteral("OpenLogsPage"));
-    QVERIFY2(logsAction != nullptr, "帮助菜单里找不到「日志」动作");
+    QVERIFY2(logsAction != nullptr, "顶部找不到「日志」动作");
     logsAction->trigger();
     QCoreApplication::processEvents();
     QCOMPARE(fixture.window->currentPageIndex(), int(kPageLogs));
 
-    // 打开日志目录的入口仍在（对象名 OpenLogs）。
-    QVERIFY(fixture.window->findChild<QAction*>(QStringLiteral("OpenLogs")) != nullptr);
+    // 「关于」也在顶部；「打开日志目录」不再作为独立动作存在
+    //（日志页底部本就有同名按钮）。
+    QVERIFY(fixture.window->findChild<QAction*>(QStringLiteral("About")) != nullptr);
+    QVERIFY(fixture.window->findChild<QAction*>(QStringLiteral("OpenLogs")) == nullptr);
 }
 
 void PagesTest::editingShortcutFromTheTableIsApplied() {

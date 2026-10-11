@@ -1,6 +1,6 @@
 // 历史任务页 —— 对应 Python 版 weldinspector/ui/pages/history_page.py。
 //
-// 过往检测记录的检索、软删除与恢复、导出 CSV。
+// 过往检测记录的检索、删除（软删）与导出（JSON / CSV）。
 #pragma once
 
 #include <QVector>
@@ -39,9 +39,7 @@ private slots:
     void onStatusChanged(int index);
     void onIncludeToggled(bool checked);
     void onRowDoubleClicked(int row, int column);
-    void onGotoReview();
     void onSoftDelete();
-    void onRestore();
     void onExportCsv();
     void onExportBatch();
 
@@ -75,9 +73,7 @@ private:
     QCheckBox* checkIncludeDeleted_ = nullptr;
     QTableWidget* table_ = nullptr;
     QLabel* labelSummary_ = nullptr;
-    QPushButton* buttonReview_ = nullptr;
     QPushButton* buttonDelete_ = nullptr;
-    QPushButton* buttonRestore_ = nullptr;
 
     // 分页控件。
     QComboBox* comboPageSize_ = nullptr;
