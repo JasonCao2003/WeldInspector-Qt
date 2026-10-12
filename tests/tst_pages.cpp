@@ -294,7 +294,7 @@ void PagesTest::defectTablesFillTheirViewport() {
         return nullptr;
     };
 
-    const auto checkFills = [&](const QString& pageName) {
+    const auto checkFills = [&](const QString& pageName, QStringList* outHeaders) {
         QTableWidget* table = visibleDefectTable();
         QVERIFY2(table != nullptr, qPrintable(QStringLiteral("%1：找不到缺陷表").arg(pageName)));
         // 交给 QHeaderView：各列按内容定宽、最后一列铺满。
@@ -314,16 +314,26 @@ void PagesTest::defectTablesFillTheirViewport() {
                                 .arg(pageName)
                                 .arg(sum)
                                 .arg(viewport)));
+        outHeaders->clear();
+        for (int c = 0; c < table->columnCount(); ++c)
+            outHeaders->append(table->horizontalHeaderItem(c)->text());
     };
+
+    QStringList detectionHeaders;
+    QStringList reviewHeaders;
 
     fixture.window->gotoPage(kPageDetection);
     QTest::qWait(50);
-    checkFills(QStringLiteral("智能评片"));
+    checkFills(QStringLiteral("智能评片"), &detectionHeaders);
     QVERIFY(fixture.window->grab().save(QStringLiteral("detection_page.png")));
 
     fixture.window->gotoPage(kPageReview);
     QTest::qWait(50);
-    checkFills(QStringLiteral("人工复核"));
+    checkFills(QStringLiteral("人工复核"), &reviewHeaders);
+
+    // 两张表的表头必须**完全一致**（列名与顺序）—— 之前一张是「面积(px²)」，
+    // 另一张是「超标」，同一批缺陷在两个页面看到的列对不上。
+    QCOMPARE(reviewHeaders, detectionHeaders);
 }
 
 void PagesTest::historyMultiSelectAndBatchDelete() {

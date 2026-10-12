@@ -389,7 +389,7 @@ QWidget* DetectionPage::buildDefectPanel() {
 
     tableDefects_ = new QTableWidget(0, 5, panel);
     tableDefects_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("置信度"),
-                                             QStringLiteral("等级"), QStringLiteral("面积(px²)"),
+                                             QStringLiteral("等级"), QStringLiteral("超标"),
                                              QStringLiteral("来源")});
     // 行号对读缺陷列表没有帮助，还白占一列宽度。
     tableDefects_->verticalHeader()->setVisible(false);
@@ -978,7 +978,7 @@ void DetectionPage::refreshDefects(qint64 imageId) {
         const QVariantMap& defect = defects_.at(row);
         const std::optional<double> confidence = optDouble(defect, QStringLiteral("confidence"));
         const std::optional<int> level = optInt(defect, QStringLiteral("severity_level"));
-        const std::optional<double> area = optDouble(defect, QStringLiteral("defect_area"));
+        const std::optional<int> overLimit = optInt(defect, QStringLiteral("is_over_limit"));
         const QString className = defect.value(QStringLiteral("class_name")).toString();
         const QString color =
             colorForLabel(optId(defect, QStringLiteral("class_id")), className);
@@ -990,7 +990,11 @@ void DetectionPage::refreshDefects(qint64 imageId) {
         // 「未定级」和「0 级」是两回事：前者是还没判，后者是合格。
         setCell(row, 2, level.has_value() ? QStringLiteral("%1级").arg(*level)
                                           : QStringLiteral("未定级"));
-        setCell(row, 3, area.has_value() ? QString::number(*area, 'f', 0) : QStringLiteral("-"));
+        // 超标三态：1 超标 / 0 合格 / NULL 未定级 —— 与人工复核表口径一致。
+        setCell(row, 3, overLimit.has_value()
+                           ? (*overLimit != 0 ? QStringLiteral("是") : QStringLiteral("否"))
+                           : QStringLiteral("-"),
+                overLimit.value_or(0) != 0 ? QStringLiteral("#EF4444") : QString());
         setCell(row, 4, sourceLabel(defect.value(QStringLiteral("source")).toString()));
 
         overlays.append(overlayFor(defect));

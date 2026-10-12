@@ -366,8 +366,10 @@ void DefectPanel::refreshTable() {
                 QString());
 
         const std::optional<int> level = optIntField(defect, "severity_level");
+        // 与智能评片表口径一致：「未定级」和「0 级」是两回事，不能都写成「-」。
         setCell(row, 2,
-                level.has_value() ? QStringLiteral("%1级").arg(*level) : QStringLiteral("-"),
+                level.has_value() ? QStringLiteral("%1级").arg(*level)
+                                  : QStringLiteral("未定级"),
                 QString());
 
         const std::optional<bool> overLimit = optBoolField(defect, "is_over_limit");
