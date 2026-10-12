@@ -620,7 +620,10 @@ void ImageCanvas::drawMeasurements(QPainter* painter) {
                 : QStringLiteral("%1 px（未标定）")
                       .arg(std::hypot((bImage - aImage).x(), (bImage - aImage).y()), 0, 'f', 1);
 
-        const QRect box = metrics.boundingRect(text).adjusted(5, 2, -5, -2);
+        // ⚠️ adjusted() 的正负别写反：正值把边往内收（缩小），负值才往外扩。
+        //    写成 (5,2,-5,-2) 会把背景框缩得比文字还窄，文字被裁一截
+        //    （「1.41 mm」显示成残缺的「.41 m」）。这里要的是「文字 + 内边距」。
+        const QRect box = metrics.boundingRect(text).adjusted(-6, -3, 6, 3);
         const QPointF mid((a.x() + b.x()) / 2.0, (a.y() + b.y()) / 2.0);
         const QPointF anchor(mid.x() + 8.0, mid.y() - 8.0 - box.height());
         painter->setPen(Qt::NoPen);
@@ -1007,13 +1010,16 @@ void ImageCanvas::drawForeground(QPainter* painter, const QRectF& rect) {
         font.setPointSize(10);
         painter->setFont(font);
         const QFontMetrics metrics(font);
-        const QRect textRect = metrics.boundingRect(text).adjusted(4, 2, -4, -2);
+        const QRect textRect = metrics.boundingRect(text).adjusted(-6, -3, 6, 3);
 
+        // 背景框与文字用**同一个** size 基准（boundingRect 的 top 可能是负的，
+        // 只取 width/height，两个矩形才严丝合缝）。
+        const QRectF labelRect(0, 0, textRect.width(), textRect.height());
         painter->setPen(Qt::NoPen);
         painter->setBrush(QColor(Theme::Canvas::kOverlayBg));
-        painter->drawRect(QRectF(0, 0, textRect.width(), textRect.height()));
+        painter->drawRect(labelRect);
         painter->setPen(QColor(Theme::Canvas::kOverlayText));
-        painter->drawText(textRect, Qt::AlignCenter, text);
+        painter->drawText(labelRect, Qt::AlignCenter, text);
         painter->restore();
     }
 
@@ -1372,7 +1378,7 @@ void ImageCanvas::drawCalibrationOverlay(QPainter* painter) {
         font.setPointSize(10);
         painter->setFont(font);
         const QFontMetrics metrics(font);
-        const QRect box = metrics.boundingRect(text).adjusted(5, 2, -5, -2);
+        const QRect box = metrics.boundingRect(text).adjusted(-6, -3, 6, 3);
         const QPointF anchor((a.x() + b.x()) / 2.0 + 10.0, (a.y() + b.y()) / 2.0 - 10.0);
         painter->setPen(Qt::NoPen);
         painter->setBrush(QColor(Theme::Canvas::kOverlayBg));
@@ -1386,7 +1392,7 @@ void ImageCanvas::drawCalibrationOverlay(QPainter* painter) {
         font.setPointSize(10);
         painter->setFont(font);
         const QFontMetrics metrics(font);
-        const QRect box = metrics.boundingRect(text).adjusted(6, 3, -6, -3);
+        const QRect box = metrics.boundingRect(text).adjusted(-6, -3, 6, 3);
         const QPointF anchor(8.0, 8.0);
         painter->setPen(Qt::NoPen);
         painter->setBrush(QColor(Theme::Canvas::kOverlayBg));
