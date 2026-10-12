@@ -1,5 +1,5 @@
 // 复核操作对话框。两个入口共用同一个对话框：
-//   * 点击画布上**已有**的缺陷 → 改类别 / 等级 / 备注，或删除 / 恢复；
+//   * 点击画布上**已有**的缺陷 → 改类别 / 等级 / 超标 / 来源，或删除 / 恢复；
 //   * 画布上**框选补录**新缺陷 → 点完框立刻弹这个（标题「新增漏检」，
 //     不显示删除 / 恢复，主按钮是「新增」）。
 //
@@ -19,7 +19,6 @@
 #include <optional>
 
 class QComboBox;
-class QTextEdit;
 
 namespace weld {
 
@@ -36,11 +35,12 @@ public:
         kRestore,  ///< 恢复被软删的缺陷
     };
 
-    /// 初始值。
+    /// 初始值。可改字段：类别 / 等级 / 超标 / 来源。
     struct Initial {
         QString className;
-        std::optional<int> severity;  ///< nullopt = 未定级
-        QString reason;
+        std::optional<int> severity;    ///< nullopt = 未定级
+        std::optional<bool> overLimit;  ///< nullopt = 未定级
+        QString source;                 ///< AI / MANUAL / REVIEW
     };
 
     /// @param classNames 可选的缺陷类别名（取自 defect_class）。
@@ -55,12 +55,14 @@ public:
     Action action() const { return action_; }
     QString className() const;
     std::optional<int> severity() const;
-    QString reason() const;
+    std::optional<bool> overLimit() const;
+    QString source() const;
 
 private:
     QComboBox* comboClass_ = nullptr;
     QComboBox* comboSeverity_ = nullptr;
-    QTextEdit* textReason_ = nullptr;
+    QComboBox* comboOverLimit_ = nullptr;
+    QComboBox* comboSource_ = nullptr;
     Action action_ = Action::kNone;
 };
 

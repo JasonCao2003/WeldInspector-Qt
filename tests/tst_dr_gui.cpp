@@ -777,22 +777,27 @@ void DrGuiTest::defectEditDialogReadsFields() {
     weld::DefectEditDialog::Initial initial;
     initial.className = QStringLiteral("气孔");
     initial.severity = 2;
-    initial.reason = QStringLiteral("原备注");
+    initial.overLimit = true;
+    initial.source = QStringLiteral("REVIEW");
 
     weld::DefectEditDialog dialog({QStringLiteral("气孔"), QStringLiteral("裂纹")}, initial,
                                   /*deleted=*/false);
     QCOMPARE(dialog.className(), QStringLiteral("气孔"));
     QVERIFY(dialog.severity().has_value());
     QCOMPARE(*dialog.severity(), 2);
-    QCOMPARE(dialog.reason(), QStringLiteral("原备注"));
+    QVERIFY(dialog.overLimit().has_value());
+    QCOMPARE(*dialog.overLimit(), true);
+    QCOMPARE(dialog.source(), QStringLiteral("REVIEW"));
     QCOMPARE(dialog.action(), weld::DefectEditDialog::Action::kNone);
 
-    // ⚠️「未定级」必须读回 nullopt，不能被 0 顶替。
+    // ⚠️「未定级」必须读回 nullopt，不能被 0 / false 顶替。
     weld::DefectEditDialog::Initial pending;
     pending.className = QStringLiteral("气孔");
     pending.severity = std::nullopt;
+    pending.overLimit = std::nullopt;
     weld::DefectEditDialog dialog2({QStringLiteral("气孔")}, pending, /*deleted=*/true);
     QVERIFY(!dialog2.severity().has_value());
+    QVERIFY(!dialog2.overLimit().has_value());
     QCOMPARE(dialog2.className(), QStringLiteral("气孔"));
 }
 
@@ -1027,7 +1032,6 @@ void DrGuiTest::overlayKeyboardActions() {
     canvas.setSelectedOverlay(0);
 
     QSignalSpy deleted(&canvas, &ImageCanvas::overlayDeleteRequested);
-    QSignalSpy duplicated(&canvas, &ImageCanvas::overlayDuplicateRequested);
     QSignalSpy moved(&canvas, &ImageCanvas::overlayMoved);
 
     const auto sendKey = [&canvas](int key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
@@ -1038,9 +1042,6 @@ void DrGuiTest::overlayKeyboardActions() {
     sendKey(Qt::Key_Delete);
     QCOMPARE(deleted.count(), 1);
     QCOMPARE(deleted.first().at(0).toInt(), 0);
-
-    sendKey(Qt::Key_D, Qt::ControlModifier);
-    QCOMPARE(duplicated.count(), 1);
 
     // 方向键微调 1px（Shift = 10px）。
     sendKey(Qt::Key_Right);

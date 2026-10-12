@@ -5,7 +5,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QTextEdit>
 #include <QVBoxLayout>
 
 #include "ui/review/DefectFields.h"
@@ -64,11 +63,28 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
     }
     form->addRow(QStringLiteral("缺陷等级"), comboSeverity_);
 
-    textReason_ = new QTextEdit(this);
-    textReason_->setPlaceholderText(QStringLiteral("复核依据，会记入变更历史"));
-    textReason_->setMaximumHeight(72);
-    textReason_->setPlainText(initial.reason);
-    form->addRow(QStringLiteral("备注"), textReason_);
+    // 超标：三态。「未定级」必须读回 nullopt，不能与「否」混为一谈。
+    comboOverLimit_ = new QComboBox(this);
+    comboOverLimit_->addItem(QStringLiteral("未定级"), noOverLimitData());
+    comboOverLimit_->addItem(QStringLiteral("是"), QVariant(1));
+    comboOverLimit_->addItem(QStringLiteral("否"), QVariant(0));
+    if (initial.overLimit.has_value()) {
+        const int index =
+            comboOverLimit_->findData(QVariant(initial.overLimit.value() ? 1 : 0));
+        if (index >= 0) comboOverLimit_->setCurrentIndex(index);
+    }
+    form->addRow(QStringLiteral("超标"), comboOverLimit_);
+
+    // 来源：AI / 人工 / 复核（值取 defect_result.source 的原始串）。
+    comboSource_ = new QComboBox(this);
+    comboSource_->addItem(QStringLiteral("人工"), QStringLiteral("MANUAL"));
+    comboSource_->addItem(QStringLiteral("复核"), QStringLiteral("REVIEW"));
+    comboSource_->addItem(QStringLiteral("AI"), QStringLiteral("AI"));
+    {
+        const int index = comboSource_->findData(initial.source);
+        if (index >= 0) comboSource_->setCurrentIndex(index);
+    }
+    form->addRow(QStringLiteral("来源"), comboSource_);
 
     root->addLayout(form);
 
@@ -76,7 +92,8 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
     //    只是给审计链添乱。
     comboClass_->setEnabled(!deleted);
     comboSeverity_->setEnabled(!deleted);
-    textReason_->setEnabled(!deleted);
+    comboOverLimit_->setEnabled(!deleted);
+    comboSource_->setEnabled(!deleted);
 
     auto* buttons = new QHBoxLayout;
     auto* save = new QPushButton(creatingNew ? QStringLiteral("新增")
@@ -130,8 +147,16 @@ std::optional<int> DefectEditDialog::severity() const {
     return data.toInt();
 }
 
-QString DefectEditDialog::reason() const {
-    return textReason_ != nullptr ? textReason_->toPlainText().trimmed() : QString();
+std::optional<bool> DefectEditDialog::overLimit() const {
+    if (comboOverLimit_ == nullptr) return std::nullopt;
+    const QVariant data = comboOverLimit_->currentData();
+    // ⚠️「未定级」是无数据条目 —— 必须转 nullopt，不能拿 false 顶替。
+    if (!data.isValid() || data.isNull()) return std::nullopt;
+    return data.toInt() != 0;
+}
+
+QString DefectEditDialog::source() const {
+    return comboSource_ != nullptr ? comboSource_->currentData().toString() : QString();
 }
 
 }  // namespace weld

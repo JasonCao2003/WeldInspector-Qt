@@ -1290,11 +1290,6 @@ void ImageCanvas::keyPressEvent(QKeyEvent* event) {
             event->accept();
             return;
         }
-        if (event->key() == Qt::Key_D && (event->modifiers() & Qt::ControlModifier)) {
-            emit overlayDuplicateRequested(selectedOverlay_);
-            event->accept();
-            return;
-        }
         const double step = (event->modifiers() & Qt::ShiftModifier) ? 10.0 : 1.0;
         double dx = 0.0;
         double dy = 0.0;

@@ -544,15 +544,17 @@ void DefectPanel::confirmChanges() {
             const QString className = defectClassName(row);
             const DefectBox box = defectBox(row);
             const std::optional<int> level = optIntField(row, "severity_level");
+            const std::optional<bool> overLimit = optBoolField(row, "is_over_limit");
+            const QString source = row.value(QStringLiteral("source")).toString();
             const QString reason = row.value(QStringLiteral("reason")).toString();
             const bool deleted = defectDeleted(row);
 
             if (id <= 0) {
-                // 新增（补录 / 复制）。
+                // 新增（补录）。
                 repo_->addManualDefect(imageId_,
                                        className.isEmpty() ? QStringLiteral("未分类") : className,
-                                       box, std::optional<double>(), level, std::optional<bool>(),
-                                       reason, operatorName());
+                                       box, std::optional<double>(), level, overLimit,
+                                       reason, operatorName(), source);
                 ++written;
                 continue;
             }
@@ -585,14 +587,29 @@ void DefectPanel::confirmChanges() {
                 else
                     clearLevel = true;
             }
+            // 超标：三态（与等级同款 —— 有值=改，无值且基准有值=清空）。
+            std::optional<bool> overLimitArg;
+            bool clearOverLimit = false;
+            const std::optional<bool> baseOverLimit = optBoolField(*base, "is_over_limit");
+            if (overLimit != baseOverLimit) {
+                if (overLimit.has_value())
+                    overLimitArg = overLimit;
+                else
+                    clearOverLimit = true;
+            }
+            // 来源：显式改（与基准不同才传；空串 = 不改）。
+            const QString baseSource = base->value(QStringLiteral("source")).toString();
+            const QString sourceArg =
+                (!source.isEmpty() && source != baseSource) ? source : QString();
             const QString baseReason = base->value(QStringLiteral("reason")).toString();
             const bool reasonChanged = reason != baseReason;
             if (!boxArg.has_value() && classArg.isEmpty() && !levelArg.has_value() &&
-                !clearLevel && !reasonChanged) {
+                !clearLevel && !overLimitArg.has_value() && !clearOverLimit &&
+                sourceArg.isEmpty() && !reasonChanged) {
                 continue;
             }
-            repo_->modifyDefect(id, classArg, levelArg, std::optional<bool>(), boxArg, reason,
-                                operatorName(), clearLevel);
+            repo_->modifyDefect(id, classArg, levelArg, overLimitArg, boxArg, reason,
+                                operatorName(), clearLevel, clearOverLimit, sourceArg);
             ++written;
         }
         repo_->refreshDefectCount(imageId_);
@@ -724,7 +741,8 @@ void DefectPanel::openEditor(int index) {
     DefectEditDialog::Initial initial;
     initial.className = defectClassName(*defect);
     initial.severity = optIntField(*defect, "severity_level");
-    initial.reason = defect->value(QStringLiteral("reason")).toString();
+    initial.overLimit = optBoolField(*defect, "is_over_limit");
+    initial.source = defect->value(QStringLiteral("source")).toString();
     const bool deleted = defectDeleted(*defect);
 
     DefectEditDialog dialog(classNames, initial, deleted, this);
@@ -734,10 +752,12 @@ void DefectPanel::openEditor(int index) {
         case DefectEditDialog::Action::kSave: {
             const QString className = dialog.className();
             const std::optional<int> level = dialog.severity();
-            const QString reason = dialog.reason();
+            const std::optional<bool> overLimit = dialog.overLimit();
+            const QString source = dialog.source();
             if (className == defectClassName(*defect) &&
                 level == optIntField(*defect, "severity_level") &&
-                reason == defect->value(QStringLiteral("reason")).toString()) {
+                overLimit == optBoolField(*defect, "is_over_limit") &&
+                source == defect->value(QStringLiteral("source")).toString()) {
                 emit statusMessage(QStringLiteral("内容没有变化，未保存"));
                 return;
             }
@@ -752,16 +772,21 @@ void DefectPanel::openEditor(int index) {
                 row.insert(QStringLiteral("severity_level"), *level);
             else
                 row.insert(QStringLiteral("severity_level"), QVariant());
-            row.insert(QStringLiteral("reason"), reason);
+            if (overLimit.has_value())
+                row.insert(QStringLiteral("is_over_limit"), *overLimit ? 1 : 0);
+            else
+                row.insert(QStringLiteral("is_over_limit"), QVariant());
+            row.insert(QStringLiteral("source"),
+                       source.isEmpty() ? QString::fromLatin1(SOURCE_MANUAL) : source);
             undo_->push(new SnapshotCommand(this, defects_, after, QStringLiteral("改字段")));
             emit statusMessage(QStringLiteral("已暂存修改（待确认）"));
             break;
         }
         case DefectEditDialog::Action::kDelete:
-            deleteDefectAt(index, dialog.reason());
+            deleteDefectAt(index, QString());
             break;
         case DefectEditDialog::Action::kRestore:
-            restoreDefectAt(index, dialog.reason());
+            restoreDefectAt(index, QString());
             break;
         default:
             break;
@@ -920,7 +945,8 @@ bool DefectPanel::restoreDefectAt(int index, const QString& reason) {
 }
 
 qint64 DefectPanel::addDefect(const QString& className, const dr::DefectOverlay& viewBox,
-                              const QString& comment, std::optional<int> severity) {
+                              const QString& comment, std::optional<int> severity,
+                              std::optional<bool> overLimit, const QString& source) {
     if (imageId_ <= 0) return 0;
 
     const dr::DefectOverlay inDataSpace =
@@ -936,7 +962,8 @@ qint64 DefectPanel::addDefect(const QString& className, const dr::DefectOverlay&
     const QString name = className.isEmpty() ? QStringLiteral("未分类") : className;
     QVariantMap row;
     row.insert(QStringLiteral("result_id"), nextTempId_--);
-    row.insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_MANUAL));
+    row.insert(QStringLiteral("source"),
+               source.isEmpty() ? QString::fromLatin1(SOURCE_MANUAL) : source);
     row.insert(QStringLiteral("status"), QString::fromLatin1(DEFECT_ACTIVE));
     row.insert(QStringLiteral("class_name"), name);
     if (repo_ != nullptr) {
@@ -948,6 +975,8 @@ qint64 DefectPanel::addDefect(const QString& className, const dr::DefectOverlay&
                comment.isEmpty() ? QStringLiteral("复核补录漏检") : comment);
     // 等级由复核对话框选；没选就是未定级（不写关键字，落库时视为 NULL）。
     if (severity.has_value()) row.insert(QStringLiteral("severity_level"), *severity);
+    if (overLimit.has_value())
+        row.insert(QStringLiteral("is_over_limit"), *overLimit ? 1 : 0);
 
     QVector<QVariantMap> after = defects_;
     after.append(row);
@@ -955,32 +984,6 @@ qint64 DefectPanel::addDefect(const QString& className, const dr::DefectOverlay&
     undo_->push(new SnapshotCommand(this, defects_, after, QStringLiteral("新增")));
     emit statusMessage(QStringLiteral("已暂存补录（待确认）"));
     return tempId;
-}
-
-void DefectPanel::duplicateDefect(int index) {
-    if (index < 0 || index >= defects_.size()) return;
-    const QVariantMap& source = defects_.at(index);
-
-    const DefectBox box0 = defectBox(source);
-    const double dx = std::max(8.0, (box0.xMax - box0.xMin) * 0.05);
-    const double dy = std::max(8.0, (box0.yMax - box0.yMin) * 0.05);
-
-    QVariantMap row = source;
-    row.insert(QStringLiteral("result_id"), nextTempId_--);
-    row.insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_MANUAL));
-    row.insert(QStringLiteral("status"), QString::fromLatin1(DEFECT_ACTIVE));
-    row.insert(QStringLiteral("confidence"), QVariant());
-    DefectBox box;
-    box.xMin = box0.xMin + dx;
-    box.yMin = box0.yMin + dy;
-    box.xMax = box0.xMax + dx;
-    box.yMax = box0.yMax + dy;
-    setBoxFields(row, box);
-
-    QVector<QVariantMap> after = defects_;
-    after.append(row);
-    undo_->push(new SnapshotCommand(this, defects_, after, QStringLiteral("复制")));
-    emit statusMessage(QStringLiteral("已暂存复制（待确认）"));
 }
 
 }  // namespace weld

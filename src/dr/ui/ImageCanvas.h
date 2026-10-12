@@ -348,9 +348,6 @@ signals:
     /// 选中框上按了 Delete / Backspace（请求软删）。
     void overlayDeleteRequested(int index);
 
-    /// 选中框上按了 Ctrl+D（请求复制一条）。
-    void overlayDuplicateRequested(int index);
-
     /// 请求撤销 / 重做（Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z）—— 由页面接到
     /// 缺陷面板的撤销栈。放在画布里发信号，是因为画布拿着焦点、能稳定收到按键。
     void undoRequested();

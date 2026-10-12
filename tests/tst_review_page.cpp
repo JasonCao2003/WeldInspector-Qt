@@ -51,7 +51,7 @@ private slots:
     void viewOpsAreUndoable();
     void defaultToolIsPanAndSingleActive();
     void classFilterAndHideAffectOverlays();
-    void duplicateDefectAddsRow();
+    void addDefectKeepsOverLimitAndSource();
 
 };
 
@@ -886,7 +886,8 @@ void ReviewPageTest::classFilterAndHideAffectOverlays() {
     QVERIFY(!panel->toOverlays(nullptr).first().hidden);
 }
 
-void ReviewPageTest::duplicateDefectAddsRow() {
+// 补录的新缺陷要带上复核对话框选的「超标 / 来源」。
+void ReviewPageTest::addDefectKeepsOverLimitAndSource() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     AppPaths paths = AppPaths::create(dir.path());
@@ -908,26 +909,26 @@ void ReviewPageTest::duplicateDefectAddsRow() {
 
     DefectPanel* panel = page->defectPanel();
     QVERIFY(panel != nullptr);
-    QCOMPARE(repo.listDefects(imageId, false).size(), 1);
 
-    // 复制只暂存：库里仍是 1 条，暂存里 2 条。
-    panel->duplicateDefect(0);
-    QCOMPARE(repo.listDefects(imageId, false).size(), 1);
-    QCOMPARE(panel->defects().size(), 2);
-    QVERIFY(panel->hasPendingChanges());
-
-    // 撤销回 1 条 —— 仍不写库。
-    panel->undoStack()->undo();
-    QCOMPARE(panel->defects().size(), 1);
-    QVERIFY(!panel->hasPendingChanges());
-
-    panel->undoStack()->redo();
-    QCOMPARE(panel->defects().size(), 2);
-
-    // 确认后才真正多一条。
+    dr::DefectOverlay box;
+    box.cornerA = QPointF(10, 10);
+    box.cornerB = QPointF(60, 50);
+    // 补录一条：等级 2 / 超标 = 是 / 来源 = 复核。
+    const qint64 tempId = panel->addDefect(QStringLiteral("气孔"), box, QString(),
+                                           /*severity=*/2, /*overLimit=*/true,
+                                           /*source=*/QStringLiteral("REVIEW"));
+    QVERIFY(tempId < 0);
     panel->confirmChanges();
-    QCOMPARE(repo.listDefects(imageId, false).size(), 2);
-    QVERIFY(!panel->hasPendingChanges());
+
+    bool found = false;
+    for (const QVariantMap& defect : repo.listDefects(imageId, false)) {
+        if (defect.value(QStringLiteral("source")).toString() != QStringLiteral("REVIEW"))
+            continue;
+        found = true;
+        QCOMPARE(defect.value(QStringLiteral("severity_level")).toInt(), 2);
+        QCOMPARE(defect.value(QStringLiteral("is_over_limit")).toInt(), 1);
+    }
+    QVERIFY2(found, "没有找到来源=复核的新增缺陷");
 }
 
 QTEST_MAIN(ReviewPageTest)

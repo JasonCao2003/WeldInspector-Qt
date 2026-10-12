@@ -831,7 +831,10 @@ qint64 Repository::addManualDefect(qint64 imageId, const QString& className,
                                    const DefectBox& box, std::optional<double> confidence,
                                    std::optional<int> severityLevel,
                                    std::optional<bool> isOverLimit, const QString& comment,
-                                   const QString& operatorName) {
+                                   const QString& operatorName, const QString& source) {
+    // 来源：显式给了就用（复核对话框可改），否则人工补录一律 MANUAL。
+    const QString effectiveSource =
+        source.isEmpty() ? QString::fromLatin1(SOURCE_MANUAL) : source;
     QVariant classId;
     const QMap<QString, qint64> classMap = classNameMap();
     if (classMap.contains(className)) classId = classMap.value(className);
@@ -858,7 +861,7 @@ qint64 Repository::addManualDefect(qint64 imageId, const QString& className,
             {imageId, classId, className, varOf(confidence), box.xMin, box.yMin, box.xMax,
              box.yMax, width * height, varOf(metrics.widthMm), varOf(metrics.heightMm),
              varOf(metrics.areaMm2), varOf(metrics.lengthMm), varOf(severityLevel),
-             varOf(isOverLimit), QString::fromLatin1(SOURCE_MANUAL),
+             varOf(isOverLimit), effectiveSource,
              QString::fromLatin1(DEFECT_ACTIVE), QString::fromLatin1(CHANGE_ADD), comment,
              operatorName, now()});
 
@@ -866,7 +869,7 @@ qint64 Repository::addManualDefect(qint64 imageId, const QString& className,
         after.insert(QStringLiteral("className"), className);
         after.insert(QStringLiteral("box"),
                      QVariantList{box.xMin, box.yMin, box.xMax, box.yMax});
-        after.insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_MANUAL));
+        after.insert(QStringLiteral("source"), effectiveSource);
         appendLog(resultId, imageId, QString::fromLatin1(CHANGE_ADD), QVariantMap(), after, comment,
                   operatorName);
         tx.commit();
@@ -878,7 +881,8 @@ qint64 Repository::addManualDefect(qint64 imageId, const QString& className,
 void Repository::modifyDefect(qint64 defectId, const QString& className,
                               std::optional<int> severityLevel, std::optional<bool> isOverLimit,
                               std::optional<DefectBox> box, const QString& reason,
-                              const QString& operatorName, bool clearSeverityLevel) {
+                              const QString& operatorName, bool clearSeverityLevel,
+                              bool clearOverLimit, const QString& source) {
     const QVariantMap current =
         db_.queryOne(QStringLiteral("SELECT * FROM defect_result WHERE result_id = ?"), {defectId});
     if (current.isEmpty())
@@ -936,9 +940,16 @@ void Repository::modifyDefect(qint64 defectId, const QString& className,
     // 复核动作不留痕，比多记一条日志更糟。
     const std::optional<bool> currentOverLimit =
         optBool(current.value(QStringLiteral("is_over_limit")));
-    if (isOverLimit.has_value() && *isOverLimit != currentOverLimit.value_or(false)) {
-        sets.insert(QStringLiteral("is_over_limit"), *isOverLimit ? 1 : 0);
-        after.insert(QStringLiteral("isOverLimit"), *isOverLimit);
+    if (isOverLimit.has_value()) {
+        if (*isOverLimit != currentOverLimit.value_or(false)) {
+            sets.insert(QStringLiteral("is_over_limit"), *isOverLimit ? 1 : 0);
+            after.insert(QStringLiteral("isOverLimit"), *isOverLimit);
+            changeTypes << QString::fromLatin1(CHANGE_LEVEL);
+        }
+    } else if (clearOverLimit && currentOverLimit.has_value()) {
+        // 与 clearSeverityLevel 对称：明确回到「未定级」。
+        sets.insert(QStringLiteral("is_over_limit"), QVariant());
+        after.insert(QStringLiteral("isOverLimit"), QVariant());
         changeTypes << QString::fromLatin1(CHANGE_LEVEL);
     }
 
@@ -965,8 +976,10 @@ void Repository::modifyDefect(qint64 defectId, const QString& className,
             // ⚠️ 复核员改了位置 → 来源标记为 REVIEW（人工已介入）。
             //    只有**改位置**触发；改类别 / 等级 / 备注不算（那是别的维度）。
             //    已经是 REVIEW 的不重复写。
-            if (current.value(QStringLiteral("source")).toString() !=
-                QLatin1String(SOURCE_REVIEW)) {
+            //    ⚠️ 但**显式改了来源**（source 非空）时以显式值为准，这里不覆盖。
+            if (source.isEmpty() &&
+                current.value(QStringLiteral("source")).toString() !=
+                    QLatin1String(SOURCE_REVIEW)) {
                 sets.insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_REVIEW));
                 after.insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_REVIEW));
             }
@@ -974,6 +987,14 @@ void Repository::modifyDefect(qint64 defectId, const QString& className,
                          QVariantList{box->xMin, box->yMin, box->xMax, box->yMax});
             changeTypes << QString::fromLatin1(CHANGE_BOUND);
         }
+    }
+
+    // 显式改来源（复核对话框「来源」下拉）。空串 = 不改。
+    const QString currentSource = current.value(QStringLiteral("source")).toString();
+    if (!source.isEmpty() && source != currentSource) {
+        sets.insert(QStringLiteral("source"), source);
+        after.insert(QStringLiteral("source"), source);
+        changeTypes << QString::fromLatin1(CHANGE_SOURCE);
     }
 
     // 什么都没改（只填了备注）也记一笔，否则用户的操作在审计链上凭空消失。

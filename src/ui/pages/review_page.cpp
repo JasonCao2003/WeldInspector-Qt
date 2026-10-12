@@ -265,9 +265,6 @@ void ReviewPage::connectPanels() {
     connect(canvas_, &dr::ImageCanvas::overlayDeleteRequested, this, [this](int index) {
         if (defectPanel_ != nullptr) defectPanel_->deleteDefectAt(index, QStringLiteral("键盘删除"));
     });
-    connect(canvas_, &dr::ImageCanvas::overlayDuplicateRequested, this, [this](int index) {
-        if (defectPanel_ != nullptr) defectPanel_->duplicateDefect(index);
-    });
     // Ctrl+Z / Ctrl+Y 从画布转发到撤销栈（画布拿着焦点，比页面 QAction 稳）。
     connect(canvas_, &dr::ImageCanvas::undoRequested, this, [this] {
         if (defectPanel_ != nullptr && defectPanel_->undoStack() != nullptr)
@@ -385,8 +382,6 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
         const bool deleted = valid && defectDeleted(defects.at(index));
 
         QAction* edit = menu.addAction(QStringLiteral("编辑…"));
-        QAction* duplicate = menu.addAction(QStringLiteral("复制"));
-        duplicate->setEnabled(!deleted);
         QAction* remove = menu.addAction(QStringLiteral("删除"));
         remove->setEnabled(!deleted);
         QAction* restore = menu.addAction(QStringLiteral("恢复"));
@@ -396,8 +391,6 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
         QAction* chosen = menu.exec(globalPos);
         if (chosen == edit) {
             defectPanel_->openEditor(index);
-        } else if (chosen == duplicate) {
-            defectPanel_->duplicateDefect(index);
         } else if (chosen == remove) {
             defectPanel_->deleteDefectAt(index, QStringLiteral("右键删除"));
         } else if (chosen == restore) {
@@ -677,7 +670,7 @@ void ReviewPage::onCanvasOverlayDrawn(const QPointF& topLeft, const QPointF& bot
         }
     }
 
-    // 弹**完整**对话框（和点已有缺陷用的是同一个）：类别选、等级选、备注可填。
+    // 弹**完整**对话框（和点已有缺陷用的是同一个）：类别 / 等级 / 超标 / 来源。
     // ⚠️ 类别只让选不让手填：类别名要与 defect_class 逐字一致，落库时才能
     //    反查到 class_id；手填的名字对不上，之后按类别过滤 / 统计都会漏掉它。
     //    新类别请到「设置 → 缺陷类别」里维护。
@@ -696,13 +689,16 @@ void ReviewPage::onCanvasOverlayDrawn(const QPointF& topLeft, const QPointF& bot
         return;
     }
     const std::optional<int> severity = dialog.severity();
-    const QString reason = dialog.reason();
+    const std::optional<bool> overLimit = dialog.overLimit();
+    const QString source = dialog.source();
 
     // ⚠️ 局部变量别叫 box：同文件里还有 weld::DefectBox，会撞名。
     dr::DefectOverlay viewBox;
     viewBox.cornerA = topLeft;
     viewBox.cornerB = bottomRight;
-    if (defectPanel_->addDefect(className, viewBox, reason, severity) == 0) return;
+    if (defectPanel_->addDefect(className, viewBox, QString(), severity, overLimit, source) == 0) {
+        return;
+    }
 
     refreshOverlays();
     onDefectsChanged();

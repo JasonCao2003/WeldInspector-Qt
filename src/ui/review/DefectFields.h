@@ -46,4 +46,7 @@ inline DefectBox defectBox(const QVariantMap& defect) {
 /// 「未定级」下拉项的数据（无数据）。
 inline QVariant noSeverityData() { return QVariant(); }
 
+/// 三态下拉（超标）的「未定级」项数据（无数据）。
+inline QVariant noOverLimitData() { return QVariant(); }
+
 }  // namespace weld

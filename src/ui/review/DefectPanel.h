@@ -5,7 +5,7 @@
 //   2. 确认修改 —— 未确认计数 +「确认修改」按钮
 //   3. 质量等级 —— 评片标准 + 评定结论 + 规则建议 + 确认评定
 //
-// ⚠️ **暂存模型**：所有缺陷改动（移动/缩放/类别/等级/备注/新增/删除/恢复）
+// ⚠️ **暂存模型**：所有缺陷改动（移动/缩放/类别/等级/超标/来源/新增/删除/恢复）
 //    先在**内存**里改（`defects_` 是工作副本），Ctrl+Z / Ctrl+Y 在内存里
 //    撤销 / 重做；点「确认修改」才一次性写库。写库后清空撤销栈（不能再撤）。
 //    未确认的 `defects_` 与 `committed_`（上次落库快照）不同即为「有未确认改动」。
@@ -117,13 +117,13 @@ public:
     bool restoreDefectAt(int index, const QString& reason);
 
     /// 追加一条人工缺陷（补录漏检）—— 暂存，返回临时 id（负数）。
-    /// @param severity 复核对话框里选的等级；nullopt = 未定级。
+    /// @param severity  复核对话框里选的等级；nullopt = 未定级。
+    /// @param overLimit 复核对话框里选的超标；nullopt = 未定级。
+    /// @param source    来源（AI / MANUAL / REVIEW）；空串按 MANUAL。
     qint64 addDefect(const QString& className, const dr::DefectOverlay& viewBox,
-                     const QString& comment,
-                     std::optional<int> severity = std::nullopt);
-
-    /// 复制第 index 条缺陷（偏移几像素落下）—— 暂存。
-    void duplicateDefect(int index);
+                     const QString& comment, std::optional<int> severity = std::nullopt,
+                     std::optional<bool> overLimit = std::nullopt,
+                     const QString& source = QString());
 
     /// 全局隐藏 / 显示叠加框（只影响画布显示，不落库）。
     void setOverlaysHidden(bool hidden);

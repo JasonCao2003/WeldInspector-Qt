@@ -76,6 +76,7 @@ inline constexpr const char* CHANGE_CLASS = "CLASS";
 inline constexpr const char* CHANGE_LEVEL = "LEVEL";
 inline constexpr const char* CHANGE_BOUND = "BOUND";
 inline constexpr const char* CHANGE_NOTE = "NOTE";
+inline constexpr const char* CHANGE_SOURCE = "SOURCE";
 
 /// defect_result.action_type 里「人工改过」那一档（与 CHANGE_* 分属两张表语义，
 /// 不是 change_type，别混用）。
@@ -128,7 +129,7 @@ inline constexpr std::array<LabelEntry, 5> kStatusLabels = {{
     {STATUS_REVIEWED, "已复核"},
 }};
 
-inline constexpr std::array<LabelEntry, 7> kChangeLabels = {{
+inline constexpr std::array<LabelEntry, 8> kChangeLabels = {{
     {CHANGE_ADD, "新增"},
     {CHANGE_DELETE, "删除"},
     {CHANGE_RESTORE, "恢复"},
@@ -136,6 +137,7 @@ inline constexpr std::array<LabelEntry, 7> kChangeLabels = {{
     {CHANGE_LEVEL, "改级别"},
     {CHANGE_BOUND, "改框"},
     {CHANGE_NOTE, "备注"},
+    {CHANGE_SOURCE, "改来源"},
 }};
 
 inline constexpr std::array<LabelEntry, 3> kRegionLabels = {{
@@ -330,12 +332,14 @@ public:
                          double confThreshold, double inferenceMs);
 
     /// 人工补录一个漏检，返回 result_id。
+    /// @param source 来源；空串按 MANUAL。复核对话框可显式指定（AI / MANUAL / REVIEW）。
     qint64 addManualDefect(qint64 imageId, const QString& className, const DefectBox& box,
                            std::optional<double> confidence = {},
                            std::optional<int> severityLevel = {},
                            std::optional<bool> isOverLimit = {},
                            const QString& comment = QString(),
-                           const QString& operatorName = QString());
+                           const QString& operatorName = QString(),
+                           const QString& source = QString());
 
     /// 复核修改：改类别 / 改等级 / 改超标 / 改框。
     ///
@@ -352,13 +356,18 @@ public:
     ///        占用了「不改这个字段」的含义 —— 没有第二个三态就没法表达
     ///        「明确清空」。撤销栈需要这个：把等级从「未定级」改成 2 之后
     ///        撤销，必须能改回 NULL，否则库里会永久留下一个凭空的 2 级。
+    /// @param clearOverLimit  同上，把 is_over_limit 写成 **NULL**（未定级）。
+    /// @param source  显式改来源（AI / MANUAL / REVIEW）。**空串 = 不改**；
+    ///        给了值时「改框自动标 REVIEW」不再覆盖它（显式优先）。
     void modifyDefect(qint64 defectId, const QString& className = QString(),
                       std::optional<int> severityLevel = {},
                       std::optional<bool> isOverLimit = {},
                       std::optional<DefectBox> box = {},
                       const QString& reason = QString(),
                       const QString& operatorName = QString(),
-                      bool clearSeverityLevel = false);
+                      bool clearSeverityLevel = false,
+                      bool clearOverLimit = false,
+                      const QString& source = QString());
 
     void deleteDefect(qint64 defectId, const QString& reason = QString(),
                       const QString& operatorName = QString());
