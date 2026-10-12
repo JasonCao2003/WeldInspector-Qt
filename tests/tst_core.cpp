@@ -785,14 +785,14 @@ private slots:
         Repository repo(db, dir.path());
         repo.syncDefectClasses({QStringLiteral("crack")});
 
-        // 一份评定配置 + 一条「长度 > 1mm ⇒ 3 级、不超标」的判据。
+        // 一份评定配置 + 一条「长度 > 1mm ⇒ 1 级、不超标」的判据。
         const qint64 settingsId = repo.saveSettings(
             QVariantMap{{QStringLiteral("evaluation_level"), QStringLiteral("II")}});
         repo.saveRule(QVariantMap{{QStringLiteral("settings_id"), settingsId},
                                   {QStringLiteral("metric"), QStringLiteral("length")},
                                   {QStringLiteral("operator"), QStringLiteral(">")},
                                   {QStringLiteral("threshold"), 1.0},
-                                  {QStringLiteral("severity_level"), 3},
+                                  {QStringLiteral("severity_level"), 1},
                                   {QStringLiteral("is_over_limit"), 0}});
 
         NewImage params = makeNewImage();
@@ -809,10 +809,13 @@ private slots:
                               0.25, 10.0);
 
         const QVariantMap defect = repo.listDefects(imageId).value(0);
-        QCOMPARE(defect.value(QStringLiteral("severity_level")).toInt(), 3);
+        QCOMPARE(defect.value(QStringLiteral("severity_level")).toInt(), 1);
         QCOMPARE(defect.value(QStringLiteral("is_over_limit")).toInt(), 0);
+        // 整图等级同一步落库：1 级 ⇒ 返修（suggestGrade）。
+        QCOMPARE(repo.getImage(imageId).value(QStringLiteral("quality_grade")).toString(),
+                 QStringLiteral("返修"));
 
-        // 没选评定配置（settings_id 为空）⇒ 无判据可用，保持未定级 ——
+        // 没选评定配置（settings_id 为空）⇒ 无判据可用，保持未定级、等级留空 ——
         // 不能被 0 顶替成「0 级 / 合格」。
         // ⚠️ 另起一个库：image_no 是「IMG+百分秒」唯一键，同一库里连建两张
         //    图会撞键（与本次改动无关的老问题）。
@@ -828,6 +831,7 @@ private slots:
         const QVariantMap ungraded = bareRepo.listDefects(bare).value(0);
         QVERIFY(!ungraded.value(QStringLiteral("severity_level")).isValid());
         QVERIFY(!ungraded.value(QStringLiteral("is_over_limit")).isValid());
+        QVERIFY(bareRepo.getImage(bare).value(QStringLiteral("quality_grade")).toString().isEmpty());
     }
 
     /// modify_defect 同时改类别和等级时，两种变更都要留痕。

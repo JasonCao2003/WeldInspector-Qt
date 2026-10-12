@@ -777,19 +777,23 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
     }
     tx.commit();
 
-    // -- 自动判定级别（设置 → 标准 → 评判依据）----------------------------
-    // AI 结果一落库就按影像所属评定配置的判据定级，缺陷列表里直接是「N级」，
-    // 而不是留「未定级」等人工再判。
-    // ⚠️ 只写**本次插入**的行：人工补录与已复核（REVIEW）的缺陷不受影响，
-    //    重跑检测不会冲掉人工结论。
+    // -- 自动判定（设置 → 标准 → 评判依据）--------------------------------
+    // AI 结果一落库就按影像所属评定配置的判据**定级并自动入库**：缺陷的
+    // severity_level / is_over_limit，以及整图的 quality_grade。列表与复核页
+    // 直接看到「N级」和评定结论，而不是留「未定级」等人工再判。
     const QVariantMap image = getImage(imageId);
     const std::optional<qint64> settingsId = optId(image.value(QStringLiteral("settings_id")));
-    if (settingsId.has_value() && !inserted.isEmpty()) {
+    if (settingsId.has_value()) {
         const std::vector<Rule> rules = loadRuleStructs(*settingsId);
         const std::optional<double> pixelSize = effectivePixelSizeMm(image);
-        // 数量类判据按「该影像的有效缺陷数」——与 judgeImage 同一口径。
-        const int count = listDefects(imageId).size();
+        // 该影像的全部**有效**缺陷（含人工补录 / 已复核的）—— 整图等级要算全，
+        // 数量类判据也按它，与 judgeImage 同一口径。
+        const QVector<QVariantMap> all = listDefects(imageId);
+        const int count = all.size();
 
+        // 1) 本次插入的每条 AI 缺陷：按判据定级。
+        // ⚠️ 只写本次插入的行 —— 人工补录与已复核（REVIEW）的缺陷不被动，
+        //    重跑检测不会冲掉人工结论。
         auto judgeTx = db_.transaction();
         for (int i = 0; i < detections.size(); ++i) {
             const Detection& det = detections.at(i);
@@ -804,6 +808,20 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
                             inserted.at(i)});
         }
         judgeTx.commit();
+
+        // 2) 整图质量等级：也自动落库（与复核页「规则建议」同一算法）。
+        std::vector<Judgement> judgements;
+        judgements.reserve(all.size());
+        for (const QVariantMap& row : all) {
+            const DefectMetrics metrics =
+                computeMetrics(row.value(QStringLiteral("x_min")).toDouble(),
+                               row.value(QStringLiteral("y_min")).toDouble(),
+                               row.value(QStringLiteral("x_max")).toDouble(),
+                               row.value(QStringLiteral("y_max")).toDouble(), pixelSize);
+            judgements.push_back(evaluateDefect(
+                metrics, rules, optId(row.value(QStringLiteral("class_id"))), count));
+        }
+        updateImage(imageId, {{QStringLiteral("quality_grade"), suggestGrade(judgements)}});
     }
 
     return detections.size();
