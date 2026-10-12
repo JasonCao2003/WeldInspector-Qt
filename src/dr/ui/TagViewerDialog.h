@@ -1,11 +1,11 @@
 // DICOM Tag 查看器（Prompt 工具栏第 20 项，`Ctrl+T`）。
 //
-// 树形展示 (Group,Element) / VR / 名称 / 值，支持搜索与复制。
+// 树形展示 (Group,Element) / VR / 名称 / 中文名 / 值，支持搜索与复制。
 //
 // ⚠️ 数据来源是 `dr/io/RawDecoder` 解码时采集的 Tag 扁平表，**不是**重新
 //    解析文件 —— 那要再读一遍 32MB 的 DICOM，而复核时可能连开几十张片。
-//    代价是只显示白名单里的字段（见 RawDecoder.cpp 的 collectTags）；
-//    全量 Tag 浏览是 M3 的独立需求，需要时再加「按需读全量」的入口。
+//    RawDecoder 会遍历**全部**元素（不再有白名单），文本值按 (0008,0005)
+//    字符集转码，中文名取自仓库根的「Dicom源信息.xlsx」。
 #pragma once
 
 #include <QDialog>

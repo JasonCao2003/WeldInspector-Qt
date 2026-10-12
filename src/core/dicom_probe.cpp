@@ -55,7 +55,7 @@ QByteArray shortValue(quint16 value) {
     return out;
 }
 
-QByteArray buildProbeDicomImpl(bool withSpacingAndWindowLevel) {
+QByteArray buildProbeDicomImpl(bool withSpacingAndWindowLevel, bool withChinese) {
     QByteArray pixels;
     for (int i = 0; i < 64; ++i) pixels.append(char(i * 4));
 
@@ -87,9 +87,17 @@ QByteArray buildProbeDicomImpl(bool withSpacingAndWindowLevel) {
 
     // ---- Data Set ----
     QByteArray dataSet;
+    // (0008,0005) SpecificCharacterSet 必须是 group 0008 的第一个元素。
+    if (withChinese) appendElement(dataSet, 0x0008, 0x0005, "CS", "GB18030");
     appendElement(dataSet, 0x0008, 0x0016, "UI", QByteArray(kSopClass) + '\0');
     appendElement(dataSet, 0x0008, 0x0018, "UI", QByteArray(kSopInstance) + '\0');
     appendElement(dataSet, 0x0008, 0x0060, "CS", "OT");
+    if (withChinese) {
+        // (0010,A000) PN：GB18030 字节的「荆州市世纪派创石油机械检测有限公司」。
+        appendElement(dataSet, 0x0010, 0xA000, "PN",
+                      QByteArray::fromHex("bea3d6ddcad0cac0bccdc5c9b4b4caafd3cdbbfad0b5bce"
+                                          "cb2e2d3d0cfdeb9abcbbe"));
+    }
     appendElement(dataSet, 0x0028, 0x0002, "US", shortValue(1)); // SamplesPerPixel
     appendElement(dataSet, 0x0028, 0x0004, "CS", "MONOCHROME2");
     appendElement(dataSet, 0x0028, 0x0010, "US", shortValue(8)); // Rows
@@ -117,8 +125,10 @@ QByteArray buildProbeDicomImpl(bool withSpacingAndWindowLevel) {
 
 }  // namespace
 
-QByteArray buildProbeDicom() { return buildProbeDicomImpl(false); }
+QByteArray buildProbeDicom() { return buildProbeDicomImpl(false, false); }
 
-QByteArray buildProbeDicomWithSpacingAndWindowLevel() { return buildProbeDicomImpl(true); }
+QByteArray buildProbeDicomWithSpacingAndWindowLevel() { return buildProbeDicomImpl(true, false); }
+
+QByteArray buildProbeDicomWithChineseText() { return buildProbeDicomImpl(false, true); }
 
 }  // namespace weld

@@ -47,6 +47,13 @@ QByteArray buildProbeDicom();
 ///    的 0..255 动态范围断言就红了。所以做成独立的第二个探针。
 QByteArray buildProbeDicomWithSpacingAndWindowLevel();
 
+/// 与 buildProbeDicom() 相同的探针片，另带 GB18030 中文文本：
+///   (0008,0005) SpecificCharacterSet = "GB18030"
+///   (0010,A000) PN = 荆州市世纪派创石油机械检测有限公司（GB18030 字节）
+///
+/// 用途：验证 DR 解码器按 SpecificCharacterSet 转码文本值（否则中文是乱码）。
+QByteArray buildProbeDicomWithChineseText();
+
 }  // namespace weld
 
 #endif  // CORE_DICOM_PROBE_H

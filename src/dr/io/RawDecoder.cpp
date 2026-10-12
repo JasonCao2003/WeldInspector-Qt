@@ -1,12 +1,14 @@
 #include "dr/io/RawDecoder.h"
 
 #include <QFileInfo>
+#include <QHash>
 #include <QImageReader>
 #include <QStringList>
 
 #include <algorithm>
-#include <cstring>
 #include <cstdint>
+#include <cstring>
+#include <iconv.h>
 #include <optional>
 #include <vector>
 
@@ -101,6 +103,125 @@ QString normalizeDicomText(const QByteArray& raw) {
     return text;
 }
 
+/// 同上的清洗，但输入已经是 **UTF-8** 字节（字符集转码之后）。
+QString cleanUtf8Text(const QByteArray& raw) {
+    QByteArray bytes = raw;
+    const int nul = bytes.indexOf('\0');
+    if (nul >= 0) bytes.truncate(nul);
+
+    QString text = QString::fromUtf8(bytes).trimmed();
+    if (text.isEmpty()) return {};
+    if (text.contains(QLatin1Char('\\'))) {
+        QStringList parts = text.split(QLatin1Char('\\'));
+        parts.removeAll(QString());
+        text = parts.join(QStringLiteral(" / "));
+    }
+    return text;
+}
+
+/// 把 SpecificCharacterSet（DICOM 的字符集名）映射成 iconv 认识的名字。
+///
+/// DICOM 用的是 `ISO_IR xxx` 这套编号，iconv 用的是 POSIX 名；而 GB18030 /
+/// GBK / UTF-8 这类在 iconv 里同名，直接透传即可。
+QByteArray iconvCharsetFor(const QString& dicomCharset) {
+    QString name = dicomCharset.trimmed();
+    // 码扩展（如 "\ISO 2022 IR 149"）取最后一段当主字符集。
+    if (name.contains(QLatin1Char('\\'))) name = name.split(QLatin1Char('\\')).last().trimmed();
+    if (name.isEmpty() || name == QStringLiteral("ISO_IR 6")) return "ISO-8859-1";
+
+    static const QHash<QString, QByteArray> kMap = {
+        {QStringLiteral("ISO_IR 100"), "ISO-8859-1"},
+        {QStringLiteral("ISO_IR 101"), "ISO-8859-2"},
+        {QStringLiteral("ISO_IR 109"), "ISO-8859-3"},
+        {QStringLiteral("ISO_IR 110"), "ISO-8859-4"},
+        {QStringLiteral("ISO_IR 144"), "ISO-8859-5"},
+        {QStringLiteral("ISO_IR 127"), "ISO-8859-6"},
+        {QStringLiteral("ISO_IR 126"), "ISO-8859-7"},
+        {QStringLiteral("ISO_IR 138"), "ISO-8859-8"},
+        {QStringLiteral("ISO_IR 148"), "ISO-8859-9"},
+        {QStringLiteral("ISO_IR 166"), "TIS-620"},
+        {QStringLiteral("ISO_IR 192"), "UTF-8"},
+        {QStringLiteral("ISO_IR 58"), "GB2312"},
+        {QStringLiteral("ISO_IR 13"), "SHIFT_JIS"},
+    };
+    const auto it = kMap.constFind(name);
+    if (it != kMap.constEnd()) return it.value();
+    // 其余透传给 iconv（GB18030 / GBK / UTF-8 …），认不出就退化成原样。
+    return name.toLatin1();
+}
+
+/// 把 DICOM 原始字节从 fromCharset 转成 UTF-8。失败时原样返回。
+QByteArray transcodeToUtf8(const QByteArray& raw, const QByteArray& fromCharset) {
+    if (raw.isEmpty()) return raw;
+    iconv_t cd = ::iconv_open("UTF-8", fromCharset.constData());
+    if (cd == (iconv_t)-1) return raw;
+
+    // 目标上限：GB18030 单字最多 4 字节 → UTF-8 最多 3 字节，4 倍足够。
+    std::vector<char> out(size_t(raw.size()) * 4 + 16);
+    char* in = const_cast<char*>(raw.constData());
+    size_t inLeft = size_t(raw.size());
+    char* outp = out.data();
+    size_t outLeft = out.size();
+    const size_t rc = ::iconv(cd, &in, &inLeft, &outp, &outLeft);
+    ::iconv_close(cd);
+    if (rc == size_t(-1) && outLeft == out.size()) return raw;  // 整段失败
+    return QByteArray(out.data(), int(out.size() - outLeft));
+}
+
+/// (0008,0005) SpecificCharacterSet。
+QString dicomSpecificCharacterSet(const gdcm::DataSet& dataset) {
+    const gdcm::Tag tag(0x0008, 0x0005);
+    if (!dataset.FindDataElement(tag)) return {};
+    const gdcm::ByteValue* bytes = dataset.GetDataElement(tag).GetByteValue();
+    if (bytes == nullptr) return {};
+    return QString::fromLatin1(QByteArray(bytes->GetPointer(), int(bytes->GetLength())).trimmed());
+}
+
+/// 中文名。取自仓库根的「Dicom源信息.xlsx」；未收录的字段留空。
+QString dicomChineseName(unsigned group, unsigned element) {
+    static const QHash<quint32, QString> kNames = {
+        {0x00080005u, QStringLiteral("特定字符集")},
+        {0x00080016u, QStringLiteral("服务对象对特有标识符")},
+        {0x00080018u, QStringLiteral("服务对象对实例特有标识符")},
+        {0x00080020u, QStringLiteral("检测日期")},
+        {0x00080021u, QStringLiteral("扫描文件生成日期")},
+        {0x00080030u, QStringLiteral("检测时间")},
+        {0x00080050u, QStringLiteral("登记号")},
+        {0x00080060u, QStringLiteral("模态")},
+        {0x00080064u, QStringLiteral("转换类型")},
+        {0x00080070u, QStringLiteral("扫描仪制造商名称")},
+        {0x00080080u, QStringLiteral("扫描仪使用商名称")},
+        {0x00081070u, QStringLiteral("扫描仪人员姓名")},
+        {0x00100010u, QStringLiteral("环焊缝编号")},
+        {0x00100020u, QStringLiteral("底片编号")},
+        {0x00102160u, QStringLiteral("管道材质")},
+        {0x0010a000u, QStringLiteral("项目名称/管线名称")},
+        {0x0010a002u, QStringLiteral("施工标段")},
+        {0x00140030u, QStringLiteral("管道壁厚")},
+        {0x00140032u, QStringLiteral("管道直径")},
+        {0x0020000Du, QStringLiteral("系统产生的专有研究ID")},
+        {0x0020000Eu, QStringLiteral("序列个案特有标识符")},
+        {0x00200011u, QStringLiteral("序列编号")},
+        {0x00200013u, QStringLiteral("实例编号")},
+        {0x00280002u, QStringLiteral("每个像素通道数")},
+        {0x00280004u, QStringLiteral("光度表示")},
+        {0x00280008u, QStringLiteral("帧序号")},
+        {0x00280010u, QStringLiteral("图像行数")},
+        {0x00280011u, QStringLiteral("图像列数")},
+        {0x00280030u, QStringLiteral("像素间距")},
+        {0x00280100u, QStringLiteral("分配位数")},
+        {0x00280101u, QStringLiteral("存储位数")},
+        {0x00280102u, QStringLiteral("高位")},
+        {0x00280103u, QStringLiteral("像素表示")},
+        {0x00280106u, QStringLiteral("图像像素最小值")},
+        {0x00280107u, QStringLiteral("图像像素最大值")},
+        {0x00281050u, QStringLiteral("窗位")},
+        {0x00281051u, QStringLiteral("窗宽")},
+        {0x23332001u, QStringLiteral("校验信息")},
+    };
+    return kNames.value((quint32(group) << 16) | quint32(element), QString());
+}
+
 QString tagString(const gdcm::DataSet& dataset, const gdcm::Tag& tag) {
 #if DR_GDCM_V3
     if (!dataset.FindDataElement(tag)) return {};
@@ -182,7 +303,8 @@ QString vrString(const gdcm::VR& vr) {
 /// ⚠️ 必须按 VR 解。早先一律把 ByteValue 当 Latin-1 文本读，于是
 ///    (0028,0010) Rows=2492 这种 US 被显示成两个控制字符 —— 界面上就是
 ///    「¼」这类乱码。数字型 VR 要按元素宽度取值，二进制大块只报长度。
-QString formatElementValue(const gdcm::DataElement& element, const QString& vr) {
+QString formatElementValue(const gdcm::DataElement& element, const QString& vr,
+                           const QByteArray& charset) {
     const gdcm::ByteValue* bytes = element.GetByteValue();
     if (bytes == nullptr || bytes->GetLength() == 0) return {};
     const char* raw = bytes->GetPointer();
@@ -245,7 +367,9 @@ QString formatElementValue(const gdcm::DataElement& element, const QString& vr) 
     if (vr == QStringLiteral("SQ")) return QStringLiteral("(序列，%1 字节)").arg(length);
 
     // 其余按文本（LO / SH / PN / CS / DA / TM / IS / DS / UI / AE / AS / UT / ST…）。
-    return normalizeDicomText(QByteArray(raw, length));
+    // ⚠️ 必须按 (0008,0005) SpecificCharacterSet 转码：中文片子的 PN / LO 是
+    //    GB18030，直接按 Latin-1 读就是「荆州市…」那种乱码。
+    return cleanUtf8Text(transcodeToUtf8(QByteArray(raw, length), charset));
 }
 
 /// 抽取**全部** DICOM 元素供 TagViewerDialog 展示。
@@ -257,6 +381,8 @@ QString formatElementValue(const gdcm::DataElement& element, const QString& vr) 
 QVariantMap collectTags(const gdcm::DataSet& dataset) {
     QVariantMap tags;
     const gdcm::Dict& dict = gdcm::Global::GetInstance().GetDicts().GetPublicDict();
+    // 文本值按这个字符集转码（中文片子通常是 GB18030）。
+    const QByteArray charset = iconvCharsetFor(dicomSpecificCharacterSet(dataset));
 
     for (gdcm::DataSet::ConstIterator it = dataset.Begin(); it != dataset.End(); ++it) {
         const gdcm::DataElement& element = *it;
@@ -275,9 +401,11 @@ QVariantMap collectTags(const gdcm::DataSet& dataset) {
         const QString number = QStringLiteral("%1").arg(tag.GetElement(), 4, 16, QLatin1Char('0'));
 
         QVariantMap entry;
-        // 名称单独放一个字段：私有 Tag 没有 keyword，用 map 的 key 当名字会撞。
+        // 名称单独放字段：私有 Tag 没有 keyword，用 map 的 key 当名字会撞。
         entry.insert(QStringLiteral("name"), name);
-        entry.insert(QStringLiteral("value"), formatElementValue(element, vr));
+        entry.insert(QStringLiteral("name_zh"),
+                     dicomChineseName(tag.GetGroup(), tag.GetElement()));
+        entry.insert(QStringLiteral("value"), formatElementValue(element, vr, charset));
         entry.insert(QStringLiteral("group"), group);
         entry.insert(QStringLiteral("element"), number);
         entry.insert(QStringLiteral("vr"), vr);

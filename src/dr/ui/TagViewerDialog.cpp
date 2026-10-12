@@ -16,7 +16,7 @@ namespace weld::dr {
 namespace {
 
 /// 列序。
-enum Column { kColTag = 0, kColVr, kColName, kColValue, kColCount };
+enum Column { kColTag = 0, kColVr, kColName, kColZh, kColValue, kColCount };
 
 constexpr int kRoleGroup = Qt::UserRole + 1;
 
@@ -65,13 +65,17 @@ void TagViewerDialog::buildUi() {
 
     tree_ = new QTreeWidget(this);
     tree_->setColumnCount(kColCount);
-    tree_->setHeaderLabels({QStringLiteral("(Group,Element)"), QStringLiteral("VR"), QStringLiteral("名称"), QStringLiteral("值")});
+    tree_->setHeaderLabels({QStringLiteral("(Group,Element)"), QStringLiteral("VR"),
+                            QStringLiteral("名称"), QStringLiteral("中文名"),
+                            QStringLiteral("值")});
     tree_->setRootIsDecorated(true);
     tree_->setAlternatingRowColors(true);
     tree_->setUniformRowHeights(true);
     tree_->header()->setSectionResizeMode(kColValue, QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(kColTag, QHeaderView::ResizeToContents);
     tree_->header()->setSectionResizeMode(kColVr, QHeaderView::ResizeToContents);
+    tree_->header()->setSectionResizeMode(kColName, QHeaderView::ResizeToContents);
+    tree_->header()->setSectionResizeMode(kColZh, QHeaderView::ResizeToContents);
     connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem*, int) {
         onCopyValue();
     });
@@ -126,6 +130,7 @@ void TagViewerDialog::rebuildTree(const QVariantMap& tags) {
         item->setText(kColVr, entry.value(QStringLiteral("vr")).toString());
         const QString name = entry.value(QStringLiteral("name")).toString();
         item->setText(kColName, name.isEmpty() ? it.key() : name);
+        item->setText(kColZh, entry.value(QStringLiteral("name_zh")).toString());
         item->setText(kColValue, entry.value(QStringLiteral("value")).toString());
         item->setToolTip(kColValue, item->text(kColValue));
     }
@@ -162,6 +167,7 @@ void TagViewerDialog::applyFilter(QTreeWidgetItem* parent) {
 
     // 自身命中，或任一后代命中。
     bool selfHit = parent->text(kColName).contains(keyword, Qt::CaseInsensitive) ||
+                   parent->text(kColZh).contains(keyword, Qt::CaseInsensitive) ||
                    parent->text(kColValue).contains(keyword, Qt::CaseInsensitive);
     bool childHit = false;
     for (int i = 0; i < parent->childCount(); ++i) {

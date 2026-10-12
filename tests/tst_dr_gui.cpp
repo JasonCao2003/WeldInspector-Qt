@@ -70,6 +70,7 @@ private slots:
     void defaultWindowLevelFromDicomInitializesReset();
     void decodeRawReadsDicomSpacingAndWindowLevel();
     void decodeRawUsesFallbackSpacingForBitmaps();
+    void decodeRawDecodesGb18030Text();
     void fitAndZoomKeepZoomInRange();
     void zoomAnchorKeepsPointUnderMouse();
     void wheelZoomUsesConfiguredStep();
@@ -296,6 +297,8 @@ void DrGuiTest::decodeRawReadsDicomSpacingAndWindowLevel() {
     QVERIFY2(!rows.isEmpty(), "没采集到 (0028,0010) Rows");
     QCOMPARE(rows.value(QStringLiteral("vr")).toString(), QStringLiteral("US"));
     QCOMPARE(rows.value(QStringLiteral("value")).toString(), QStringLiteral("8"));
+    // 中文名列（来自 Dicom源信息.xlsx）。
+    QCOMPARE(rows.value(QStringLiteral("name_zh")).toString(), QStringLiteral("图像行数"));
 
     const QVariantMap spacingTag = byName(QStringLiteral("PixelSpacing"));
     QVERIFY(!spacingTag.isEmpty());
@@ -325,6 +328,41 @@ void DrGuiTest::decodeRawUsesFallbackSpacingForBitmaps() {
     // 位图不带窗宽窗位 → 交给画布按直方图定默认。
     QVERIFY(!raw.windowWidth.has_value());
     QVERIFY(!raw.windowLevel.has_value());
+}
+
+void DrGuiTest::decodeRawDecodesGb18030Text() {
+#if WELD_HAVE_GDCM
+    // 中文片子的 PN / LO 是 GB18030 字节。不按 (0008,0005) 转码就会显示成
+    // 「¾£ÕYÊÐ…」这种乱码。
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("probe_gb.dcm"));
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(weld::buildProbeDicomWithChineseText()) > 0);
+    }
+
+    const weld::dr::io::RawImage raw = weld::dr::io::decodeRaw(path);
+    QVERIFY2(raw.ok(), qPrintable(raw.error));
+
+    QVariantMap chinese;
+    for (auto it = raw.tags.constBegin(); it != raw.tags.constEnd(); ++it) {
+        const QVariantMap entry = it.value().toMap();
+        if (entry.value(QStringLiteral("vr")).toString() == QStringLiteral("PN") &&
+            entry.value(QStringLiteral("group")).toString() == QStringLiteral("0010")) {
+            chinese = entry;
+            break;
+        }
+    }
+    QVERIFY2(!chinese.isEmpty(), "没找到 (0010,A000)");
+    QCOMPARE(chinese.value(QStringLiteral("value")).toString(),
+             QStringLiteral("荆州市世纪派创石油机械检测有限公司"));
+    QCOMPARE(chinese.value(QStringLiteral("name_zh")).toString(),
+             QStringLiteral("项目名称/管线名称"));
+#else
+    QSKIP("当前构建未启用 GDCM");
+#endif
 }
 
 void DrGuiTest::fitAndZoomKeepZoomInRange() {
