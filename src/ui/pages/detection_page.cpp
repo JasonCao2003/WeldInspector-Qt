@@ -1006,9 +1006,10 @@ void DetectionPage::refreshDefects(qint64 imageId) {
     // 另一个缺陷 —— 高亮的框和表格里点的那一行对不上，比不高亮更难查。
     imageView_->setSelectedIndex(-1);
 
-    // 顺带给出等级建议。
-    // ⚠️ judgeImage **只算不落库**（等级要人工点选确认），所以这里随便调，
-    //    不用担心「看一眼就改了库」。
+    // 整图等级建议。
+    // ⚠️ 缺陷级别在 replaceAiDefects 写库时已按判据自动填好（设置 → 标准 →
+    //    评判依据）；这里只是**顺带**算一下整图的建议等级给用户看，
+    //    judgeImage 本身仍「只算不落库」—— 最终评定结论由人工在复核页确认。
     try {
         const JudgementResult judgement = mw_->repo().judgeImage(imageId);
         lblGrade_->setText(QStringLiteral("按当前评定规则建议等级：<b>%1</b>（可在人工复核页调整）")

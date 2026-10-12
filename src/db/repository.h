@@ -319,6 +319,10 @@ public:
     ///
     /// 先把旧的 ACTIVE AI 缺陷标删（MANUAL 人工补录的保留），再插新的 ——
     /// 同一张图反复检测靠这个保证不重复累加。
+    ///
+    /// 写入后按影像所属评定配置的判据（设置 → 标准 → 评判依据）**自动定级**：
+    /// 给刚写入的每条 AI 缺陷填 severity_level / is_over_limit。没有配置或
+    /// 规则未命中时留 NULL（未定级）。只动本次插入的行。
     int replaceAiDefects(qint64 imageId, const QVector<Detection>& detections,
                          std::optional<qint64> modelId, const QString& modelVersion,
                          double confThreshold, double inferenceMs);

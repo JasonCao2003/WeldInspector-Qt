@@ -757,22 +757,55 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
                   QStringLiteral("重新检测"));
     }
 
+    QVector<qint64> inserted;
+    inserted.reserve(detections.size());
     for (const Detection& det : detections) {
         // class_name 反查不到 class_id 时写 NULL（外键 ON DELETE SET NULL，
         // 不会挡插入），class_name 快照始终保留。
         QVariant classId;
         if (classMap.contains(det.className)) classId = classMap.value(det.className);
-        insertOrThrow(QStringLiteral(
-                          "INSERT INTO defect_result(image_id, class_id, class_name, confidence, "
-                          "x_min, y_min, x_max, y_max, defect_area, source, status, model_id, "
-                          "model_version, conf_threshold, inference_ms) "
-                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
-                      {imageId, classId, det.className, det.confidence, det.x1, det.y1, det.x2,
-                       det.y2, det.area, QString::fromLatin1(SOURCE_AI),
-                       QString::fromLatin1(DEFECT_ACTIVE), varOf(modelId), modelVersion,
-                       confThreshold, inferenceMs});
+        inserted.append(insertOrThrow(
+            QStringLiteral(
+                "INSERT INTO defect_result(image_id, class_id, class_name, confidence, "
+                "x_min, y_min, x_max, y_max, defect_area, source, status, model_id, "
+                "model_version, conf_threshold, inference_ms) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+            {imageId, classId, det.className, det.confidence, det.x1, det.y1, det.x2,
+             det.y2, det.area, QString::fromLatin1(SOURCE_AI),
+             QString::fromLatin1(DEFECT_ACTIVE), varOf(modelId), modelVersion,
+             confThreshold, inferenceMs}));
     }
     tx.commit();
+
+    // -- 自动判定级别（设置 → 标准 → 评判依据）----------------------------
+    // AI 结果一落库就按影像所属评定配置的判据定级，缺陷列表里直接是「N级」，
+    // 而不是留「未定级」等人工再判。
+    // ⚠️ 只写**本次插入**的行：人工补录与已复核（REVIEW）的缺陷不受影响，
+    //    重跑检测不会冲掉人工结论。
+    const QVariantMap image = getImage(imageId);
+    const std::optional<qint64> settingsId = optId(image.value(QStringLiteral("settings_id")));
+    if (settingsId.has_value() && !inserted.isEmpty()) {
+        const std::vector<Rule> rules = loadRuleStructs(*settingsId);
+        const std::optional<double> pixelSize = effectivePixelSizeMm(image);
+        // 数量类判据按「该影像的有效缺陷数」——与 judgeImage 同一口径。
+        const int count = listDefects(imageId).size();
+
+        auto judgeTx = db_.transaction();
+        for (int i = 0; i < detections.size(); ++i) {
+            const Detection& det = detections.at(i);
+            const DefectMetrics metrics =
+                computeMetrics(det.x1, det.y1, det.x2, det.y2, pixelSize);
+            std::optional<qint64> classId;
+            if (classMap.contains(det.className)) classId = classMap.value(det.className);
+            const Judgement judgement = evaluateDefect(metrics, rules, classId, count);
+            executeOrThrow(QStringLiteral("UPDATE defect_result SET severity_level = ?, "
+                                          "is_over_limit = ? WHERE result_id = ?"),
+                           {varOf(judgement.severityLevel), varOf(judgement.isOverLimit),
+                            inserted.at(i)});
+        }
+        judgeTx.commit();
+    }
+
     return detections.size();
 }
 

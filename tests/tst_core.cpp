@@ -777,6 +777,59 @@ private slots:
         QCOMPARE(manual, 1);
     }
 
+    /// AI 检出结果写库时就按判据（设置 → 标准 → 评判依据）自动定级。
+    void replaceAiDefectsAutoGradesPerRules() {
+        QTemporaryDir dir;
+        Database db(dir.filePath(QStringLiteral("t.db")));
+        db.initSchema();
+        Repository repo(db, dir.path());
+        repo.syncDefectClasses({QStringLiteral("crack")});
+
+        // 一份评定配置 + 一条「长度 > 1mm ⇒ 3 级、不超标」的判据。
+        const qint64 settingsId = repo.saveSettings(
+            QVariantMap{{QStringLiteral("evaluation_level"), QStringLiteral("II")}});
+        repo.saveRule(QVariantMap{{QStringLiteral("settings_id"), settingsId},
+                                  {QStringLiteral("metric"), QStringLiteral("length")},
+                                  {QStringLiteral("operator"), QStringLiteral(">")},
+                                  {QStringLiteral("threshold"), 1.0},
+                                  {QStringLiteral("severity_level"), 3},
+                                  {QStringLiteral("is_over_limit"), 0}});
+
+        NewImage params = makeNewImage();
+        params.settingsId = settingsId;
+        const qint64 imageId = repo.createImage(params);
+
+        QVector<Detection> detections(1);
+        detections[0].className = QStringLiteral("crack");
+        detections[0].confidence = 0.9;
+        // 长边 100px × 设备缺省 0.0313 = 3.13mm > 1 ⇒ 命中。
+        detections[0].x1 = 0; detections[0].y1 = 0;
+        detections[0].x2 = 100; detections[0].y2 = 40;
+        repo.replaceAiDefects(imageId, detections, std::nullopt, QStringLiteral("1.0.0"),
+                              0.25, 10.0);
+
+        const QVariantMap defect = repo.listDefects(imageId).value(0);
+        QCOMPARE(defect.value(QStringLiteral("severity_level")).toInt(), 3);
+        QCOMPARE(defect.value(QStringLiteral("is_over_limit")).toInt(), 0);
+
+        // 没选评定配置（settings_id 为空）⇒ 无判据可用，保持未定级 ——
+        // 不能被 0 顶替成「0 级 / 合格」。
+        // ⚠️ 另起一个库：image_no 是「IMG+百分秒」唯一键，同一库里连建两张
+        //    图会撞键（与本次改动无关的老问题）。
+        QTemporaryDir bareDir;
+        QVERIFY(bareDir.isValid());
+        Database bareDb(bareDir.filePath(QStringLiteral("t.db")));
+        bareDb.initSchema();
+        Repository bareRepo(bareDb, bareDir.path());
+        bareRepo.syncDefectClasses({QStringLiteral("crack")});
+        const qint64 bare = bareRepo.createImage(makeNewImage());
+        bareRepo.replaceAiDefects(bare, detections, std::nullopt, QStringLiteral("1.0.0"),
+                                  0.25, 10.0);
+        const QVariantMap ungraded = bareRepo.listDefects(bare).value(0);
+        QVERIFY(!ungraded.value(QStringLiteral("severity_level")).isValid());
+        QVERIFY(!ungraded.value(QStringLiteral("is_over_limit")).isValid());
+    }
+
     /// modify_defect 同时改类别和等级时，两种变更都要留痕。
     void modifyDefectLogsMultipleChangeTypes() {
         QTemporaryDir dir;
