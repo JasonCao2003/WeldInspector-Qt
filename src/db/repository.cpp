@@ -26,12 +26,6 @@ namespace {
 // 「读」这一侧只要判 isValid()。反过来「写」这一侧必须显式给 QVariant()，
 // 因为 bindValue 见到 invalid 才绑 null。
 
-/// 取 double；NULL ⇒ nullopt（**不是 0**）。
-std::optional<double> optDouble(const QVariant& value) {
-    if (!value.isValid() || value.isNull()) return std::nullopt;
-    return value.toDouble();
-}
-
 /// 取 int；NULL ⇒ nullopt。
 std::optional<int> optInt(const QVariant& value) {
     if (!value.isValid() || value.isNull()) return std::nullopt;
@@ -70,22 +64,19 @@ QVariant varOf(const std::optional<bool>& value) {
     return QVariant(*value ? 1 : 0);
 }
 
-/// 判定用的**有效**像素间距(mm/px)：人工标定 > DICOM 标签 > 设备缺省。
+/// 判定用的**有效**像素间距(mm/px)：DICOM 标签 > 设备缺省 0.0313。
 ///
 /// ⚠️ 与复核页刻度尺同一口径（见 core/imaging_defaults.h）：
-///    1. `pixel_size_mm`（人工拉线标定）—— 用户按当前这张片的放大倍率量的，
-///       优先级最高，设备 Tag 可能对不上；
-///    2. DICOM 标签 `(0028,0030) PixelSpacing` / `(0018,1164) ImagerPixelSpacing`
+///    1. DICOM 标签 `(0028,0030) PixelSpacing` / `(0018,1164) ImagerPixelSpacing`
 ///       —— 由 core/decode 采集进 `metadata.tags`；
-///    3. 都没有 → 设备缺省 0.0313，而不是让 mm 指标留空。
+///    2. 没有 → 设备缺省 0.0313，而不是让 mm 指标留空。
+///
+/// 不再有「人工标定」这一档：间距只认 DICOM 标签或设备缺省，
+/// `pixel_size_mm` 列已废弃、不再参与换算。
 ///
 /// 注意：这只是**判定**这一侧的口径。core/rules.cpp 的 computeMetrics 仍
 /// 遵守「传 nullopt ⇒ mm 留空」的约定，这里保证传进去的永远不是 nullopt。
 std::optional<double> effectivePixelSizeMm(const QVariantMap& image) {
-    const std::optional<double> calibrated =
-        optDouble(image.value(QStringLiteral("pixel_size_mm")));
-    if (calibrated.has_value() && *calibrated > 0.0) return calibrated;
-
     const QVariant metadata = image.value(QStringLiteral("metadata"));
     if (metadata.canConvert<QVariantMap>()) {
         const QVariantList tags =
@@ -798,10 +789,11 @@ qint64 Repository::addManualDefect(qint64 imageId, const QString& className,
     const double height = std::max(0.0, box.yMax - box.yMin);
 
     const QVariantMap image = getImage(imageId);
-    // 未标定时 mm 字段全为 NULL，绝不能拿 0 顶替（见文件头约定 2）。
+    // 有效间距 = DICOM 标签 > 设备缺省（见 effectivePixelSizeMm）。computeMetrics
+    // 仍遵守「nullopt ⇒ mm 留空」的约定，这里传进去的永远不是 nullopt。
     const DefectMetrics metrics =
         computeMetrics(box.xMin, box.yMin, box.xMax, box.yMax,
-                       optDouble(image.value(QStringLiteral("pixel_size_mm"))));
+                       effectivePixelSizeMm(image));
 
     qint64 resultId = 0;
     {
@@ -909,7 +901,7 @@ void Repository::modifyDefect(qint64 defectId, const QString& className,
         if (*box != currentBox) {
             const DefectMetrics metrics = computeMetrics(
                 box->xMin, box->yMin, box->xMax, box->yMax,
-                optDouble(image.value(QStringLiteral("pixel_size_mm"))));
+                effectivePixelSizeMm(image));
             sets.insert(QStringLiteral("x_min"), box->xMin);
             sets.insert(QStringLiteral("y_min"), box->yMin);
             sets.insert(QStringLiteral("x_max"), box->xMax);
@@ -1067,7 +1059,7 @@ JudgementResult Repository::judgeImage(qint64 imageId) {
                            defect.value(QStringLiteral("x_max")).toDouble(),
                            defect.value(QStringLiteral("y_max")).toDouble(), pixelSize);
 
-        // 有效间距永远算得出来（人工 > DICOM 标签 > 缺省 0.0313，见
+        // 有效间距永远算得出来（DICOM 标签 > 缺省 0.0313，见
         // effectivePixelSizeMm），所以这四个字段有值；varOf 的空分支只是防御。
         defect.insert(QStringLiteral("width_mm"), varOf(metrics.widthMm));
         defect.insert(QStringLiteral("height_mm"), varOf(metrics.heightMm));
@@ -1137,64 +1129,6 @@ void Repository::deleteRegion(qint64 regionId) {
     executeOrThrow(QStringLiteral("DELETE FROM weld_region WHERE region_id = ?"), {regionId});
 }
 
-int Repository::calibrate(qint64 imageId, double pixelSizeMm) {
-    // ⚠️ 必须是 > 0：0 或负数会让 computeMetrics 把所有 mm 字段算成 0，
-    // 判据就会得出「全部合格」的假结论。
-    if (pixelSizeMm <= 0.0) throw std::runtime_error("标定值必须大于 0");
-
-    updateImage(imageId, {{QStringLiteral("pixel_size_mm"), pixelSizeMm}});
-
-    // 回算历史缺陷的 mm 尺寸：之前是未标定状态，库里存的是 NULL，
-    // 现在有标定了就该把当次检测的缺陷尺寸补齐（否则列表页 mm 列一直空）。
-    auto tx = db_.transaction();
-    const QVector<QVariantMap> rows =
-        db_.query(QStringLiteral("SELECT result_id, x_min, y_min, x_max, y_max FROM defect_result "
-                                 "WHERE image_id = ? AND status = ?"),
-                  {imageId, QString::fromLatin1(DEFECT_ACTIVE)});
-    for (const QVariantMap& row : rows) {
-        const DefectMetrics metrics =
-            computeMetrics(row.value(QStringLiteral("x_min")).toDouble(),
-                           row.value(QStringLiteral("y_min")).toDouble(),
-                           row.value(QStringLiteral("x_max")).toDouble(),
-                           row.value(QStringLiteral("y_max")).toDouble(), pixelSizeMm);
-        executeOrThrow(QStringLiteral("UPDATE defect_result SET width_mm = ?, height_mm = ?, "
-                                      "area_mm2 = ?, length_mm = ? WHERE result_id = ?"),
-                       {varOf(metrics.widthMm), varOf(metrics.heightMm), varOf(metrics.areaMm2),
-                        varOf(metrics.lengthMm), row.value(QStringLiteral("result_id"))});
-    }
-    tx.commit();
-    // 事务必须先结束再 listDefects：Transaction 期间连接被独占。
-    return listDefects(imageId).size();
-}
-
-int Repository::clearCalibration(qint64 imageId) {
-    // ⚠️ 清掉的是**人工标定**（pixel_size_mm = NULL），清完不等于「未标定」：
-    //    有效间距会退到 DICOM 标签或设备缺省（见 effectivePixelSizeMm），
-    //    所以缺陷 mm 要按新的有效间距回算，而不是写成 NULL。
-    updateImage(imageId, {{QStringLiteral("pixel_size_mm"), QVariant()}});
-
-    const std::optional<double> pixelSize = effectivePixelSizeMm(getImage(imageId));
-
-    auto tx = db_.transaction();
-    const QVector<QVariantMap> rows =
-        db_.query(QStringLiteral("SELECT result_id, x_min, y_min, x_max, y_max FROM defect_result "
-                                 "WHERE image_id = ? AND status = ?"),
-                  {imageId, QString::fromLatin1(DEFECT_ACTIVE)});
-    for (const QVariantMap& row : rows) {
-        const DefectMetrics metrics =
-            computeMetrics(row.value(QStringLiteral("x_min")).toDouble(),
-                           row.value(QStringLiteral("y_min")).toDouble(),
-                           row.value(QStringLiteral("x_max")).toDouble(),
-                           row.value(QStringLiteral("y_max")).toDouble(), pixelSize);
-        executeOrThrow(QStringLiteral("UPDATE defect_result SET width_mm = ?, height_mm = ?, "
-                                      "area_mm2 = ?, length_mm = ? WHERE result_id = ?"),
-                       {varOf(metrics.widthMm), varOf(metrics.heightMm), varOf(metrics.areaMm2),
-                        varOf(metrics.lengthMm), row.value(QStringLiteral("result_id"))});
-    }
-    tx.commit();
-    return listDefects(imageId).size();
-}
-
 double Repository::calibrateFromIqi(qint64 imageId) {
     const QVector<QVariantMap> regions = listRegions(imageId);
     for (const QVariantMap& region : regions) {
@@ -1227,13 +1161,13 @@ qint64 Repository::saveMeasurement(qint64 imageId, const QString& measureType,
         angle = std::atan2(height, width) * 180.0 / 3.14159265358979323846;
 
     const QVariantMap image = getImage(imageId);
-    const std::optional<double> scale = optDouble(image.value(QStringLiteral("pixel_size_mm")));
+    const std::optional<double> scale = effectivePixelSizeMm(image);
 
-    // ⚠️ 未标定 ⇒ real_length_mm / real_area_mm2 留 NULL。
-    // 写成 0 会被界面显示成「测量长度 0 mm」，比显示「未标定」危险得多。
+    // ⚠️ effectivePixelSizeMm 永远给一个正间距（DICOM 标签或设备缺省 0.0313），
+    // 所以 real_length_mm / real_area_mm2 总有值；varOf 的空分支只是防御。
     QVariant realLength;
     QVariant realArea;
-    if (scale.has_value() && *scale != 0.0) {
+    if (scale.has_value() && *scale > 0.0) {
         realLength = roundTo(pixelLength * *scale, 3);
         realArea = roundTo(width * height * *scale * *scale, 3);
     }

@@ -21,9 +21,8 @@ constexpr int kZoomStepFallback = 15;
 
 /// 像素间距的合理区间（mm/px）。
 ///
-/// 与 ReviewPage 标定时的上下限同源：DR 平板常见 0.05~1.5，放宽到
-/// 0.001~10 是为了容纳工业 CT 与显微成像这类极端场景，同时挡住
-/// 明显写错的值（0、负数、1000）。
+/// DR 平板常见 0.05~1.5，放宽到 0.001~10 是为了容纳工业 CT 与显微成像这类
+/// 极端场景，同时挡住明显写错的值（0、负数、1000）。
 constexpr double kMinSpacing = 0.001;
 constexpr double kMaxSpacing = 10.0;
 

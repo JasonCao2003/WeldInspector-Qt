@@ -564,7 +564,7 @@ void ToolSystemTest::rulerIsNotAModeTool() {
     // 复核页「同时只能有一个功能在按」。
     QWidget owner;
     dr::ToolBarBuilder::Actions actions;
-    // 单行工具栏：14 项放得下，两行会让画布白白少一行高度。
+    // 单行工具栏：13 项放得下，两行会让画布白白少一行高度。
     const QList<QToolBar*> bars = dr::ToolBarBuilder::build(&owner, &owner, &actions);
     QCOMPARE(bars.size(), 1);
 
@@ -579,9 +579,9 @@ void ToolSystemTest::rulerIsNotAModeTool() {
     QVERIFY(actions.tool.reviewBox->isChecked());
 
     // 数量与 header 里声明的一致 —— 头文件少改一处，测试就红。
-    QCOMPARE(actions.view.count(), 11);
+    QCOMPARE(actions.view.count(), 10);
     QCOMPARE(actions.tool.count(), 3);
-    QCOMPARE(actions.count(), 14);
+    QCOMPARE(actions.count(), 13);
 
     // ⚠️ 每个动作都必须是**自己的**图标，不能用系统的通用图标兜底。
     //    此前 47 个动作全用 QStyle::standardIcon，「上一页箭头」被拿来当
@@ -607,9 +607,9 @@ void ToolSystemTest::rulerIsNotAModeTool() {
                                         .arg(action->text())));
         iconKeys.insert(QString::number(action->icon().cacheKey()));
     }
-    // 14 个动作要有 14 个**互不相同**的图标 —— 有重复就说明有动作
+    // 13 个动作要有 13 个**互不相同**的图标 —— 有重复就说明有动作
     // 拿错了图标（复制粘贴时最容易发生）。
-    QCOMPARE(iconKeys.size(), 14);
+    QCOMPARE(iconKeys.size(), 13);
 }
 
 void ToolSystemTest::toolbarIconsFollowTheme() {

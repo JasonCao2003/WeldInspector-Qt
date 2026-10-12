@@ -134,7 +134,7 @@ void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
     const QList<QToolBar*> bars = page->toolBars();
     const dr::ToolBarBuilder::Actions& actions = page->actions();
 
-    // 视图 / 标定 / 导出类：11 项。
+    // 视图 / 导出类：10 项。
     int viewCount = 0;
     const QList<QAction*> viewActions = {
         actions.view.fitInView,         actions.view.reset,
@@ -142,7 +142,6 @@ void ReviewPageTest::allToolActionsLiveOnTheToolBars() {
         actions.view.invert,            actions.view.mirrorHorizontal,
         actions.view.rotateCcw,         actions.view.rotateCw,
         actions.view.dicomTagInfo,      actions.view.saveAs,
-        actions.view.calibrate,
     };
     for (QAction* action : viewActions) {
         QVERIFY2(action != nullptr, "视图类有动作未创建");

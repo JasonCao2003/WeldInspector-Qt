@@ -366,10 +366,9 @@ private slots:
         const QVector<QVariantMap> defects = repo_->listDefects(imageId);
         if (defects.isEmpty()) QSKIP("上一步没有产出缺陷");
 
-        // 标定间距，让叠加框能算 mm 尺寸。
-        QVERIFY(repo_->calibrate(imageId, 0.2) > 0);
+        // 画布叠一层间距（供 mm 换算；与缺陷像素坐标无关）。
         const dr::PixelSpacing spacing(
-            0.2, 0.2, QStringLiteral("mm"), dr::PixelSpacing::Source::kProjectFile);
+            0.0313, 0.0313, QStringLiteral("mm"), dr::PixelSpacing::Source::kFallback);
         QVERIFY(spacing.isPhysicalValid());
 
         dr::ImageData image = dr::ImageData::create(900, 700);

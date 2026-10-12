@@ -855,27 +855,7 @@ private slots:
         QCOMPARE(repo.listImages(QString(), QString(), false).size(), 1);
     }
 
-    /// 标定后要回算该影像所有有效缺陷的 mm 尺寸。
-    void calibrateBackfillsMillimetreSizes() {
-        QTemporaryDir dir;
-        Database db(dir.filePath(QStringLiteral("t.db")));
-        db.initSchema();
-        Repository repo(db, dir.path());
-        repo.syncDefectClasses({QStringLiteral("crack")});
-
-        const qint64 imageId = repo.createImage(makeNewImage());
-        const qint64 defectId =
-            repo.addManualDefect(imageId, QStringLiteral("crack"), makeBox(0, 0, 20, 40));
-        // 未标定时应为 null
-        QVERIFY(!repo.getDefect(defectId).value(QStringLiteral("length_mm")).isValid());
-
-        repo.calibrate(imageId, 0.15);
-        const QVariantMap updated = repo.getDefect(defectId);
-        QCOMPARE(updated.value(QStringLiteral("length_mm")).toDouble(), 6.0);   // 长边 40*0.15
-        QCOMPARE(updated.value(QStringLiteral("width_mm")).toDouble(), 3.0);    // 20*0.15
-    }
-
-    /// 判定用「有效像素间距」：人工标定 > DICOM 标签 > 设备缺省 0.0313。
+    /// 判定用「有效像素间距」：DICOM 标签 > 设备缺省 0.0313。
     void judgeResolvesEffectivePixelSpacing() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -892,7 +872,7 @@ private slots:
             return defects.value(0).value(QStringLiteral("length_mm")).toDouble();
         };
 
-        // 1) 既无人工标定、也无 DICOM 标签 → 设备缺省 0.0313：40 × 0.0313。
+        // 1) 无 DICOM 标签 → 设备缺省 0.0313：40 × 0.0313。
         QVERIFY(std::abs(lengthMm() - 1.252) < 1e-9);
 
         // 2) 有 DICOM 标签 → 用标签值（40 × 0.05）。
@@ -904,33 +884,10 @@ private slots:
         repo.updateImage(imageId, QVariantMap{{QStringLiteral("metadata"), metadata}});
         QVERIFY(std::abs(lengthMm() - 2.0) < 1e-9);
 
-        // 3) 人工标定优先于 DICOM 标签（40 × 0.1）。
-        repo.calibrate(imageId, 0.1);
-        QVERIFY(std::abs(lengthMm() - 4.0) < 1e-9);
-    }
-
-    /// 清除人工标定后，回到「DICOM 标签 / 设备缺省」口径。
-    void clearCalibrationRevertsToEffectiveSpacing() {
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        Database db(dir.filePath(QStringLiteral("t.db")));
-        db.initSchema();
-        Repository repo(db, dir.path());
-        repo.syncDefectClasses({QStringLiteral("crack")});
-
-        const qint64 imageId = repo.createImage(makeNewImage());
-        const qint64 defectId =
-            repo.addManualDefect(imageId, QStringLiteral("crack"), makeBox(0, 0, 20, 40));
-
-        repo.calibrate(imageId, 0.1);
-        QVERIFY(std::abs(repo.getDefect(defectId).value(QStringLiteral("length_mm")).toDouble() -
-                         4.0) < 1e-9);
-
-        QVERIFY(repo.clearCalibration(imageId) >= 1);
-        QVERIFY(!repo.getImage(imageId).value(QStringLiteral("pixel_size_mm")).isValid());
-        // 40px × 设备缺省 0.0313 = 1.252（不是 NULL，也不是旧值）。
-        QVERIFY(std::abs(repo.getDefect(defectId).value(QStringLiteral("length_mm")).toDouble() -
-                         1.252) < 1e-9);
+        // 3) 不再有人工标定这一档：DB 里即便留着旧的 pixel_size_mm 也**被忽略**，
+        //    仍以 DICOM 标签为准（40 × 0.05 = 2.0）。
+        repo.updateImage(imageId, QVariantMap{{QStringLiteral("pixel_size_mm"), 0.1}});
+        QVERIFY(std::abs(lengthMm() - 2.0) < 1e-9);
     }
 
     // ---- 日志解析 ----

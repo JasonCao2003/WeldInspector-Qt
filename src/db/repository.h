@@ -398,21 +398,14 @@ public:
 
     void deleteRegion(qint64 regionId);
 
-    /// 写标定值，并回算该影像所有有效缺陷的 mm 尺寸，返回回算的缺陷数。
-    /// pixelSizeMm <= 0 ⇒ 抛 std::runtime_error。
-    int calibrate(qint64 imageId, double pixelSizeMm);
-
-    /// 清除人工标定（pixel_size_mm = NULL），回到「DICOM 标签 / 设备缺省」，
-    /// 并按新的**有效**间距回算缺陷 mm。返回缺陷数。
-    int clearCalibration(qint64 imageId);
-
     /// 由「像质计」区域反算 pixel_size_mm = 间距 / 像素数。
     /// 没有填全间距与像素数的区域 ⇒ 抛 std::runtime_error。
     double calibrateFromIqi(qint64 imageId);
 
     QVector<QVariantMap> listMeasurements(qint64 imageId);
 
-    /// 存一条测量。未标定时 real_length_mm / real_area_mm2 留 NULL。
+    /// 存一条测量。real_length_mm / real_area_mm2 按**有效**像素间距算
+    /// （DICOM 标签 > 设备缺省 0.0313）。
     qint64 saveMeasurement(qint64 imageId, const QString& measureType, const DefectBox& box,
                            const QString& remark = QString());
 

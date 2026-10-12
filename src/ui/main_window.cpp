@@ -198,7 +198,6 @@ void MainWindow::setupShortcuts() {
                                 actions.view.invert,      actions.view.mirrorHorizontal,
                                 actions.view.rotateCcw,   actions.view.rotateCw,
                                 actions.view.dicomTagInfo, actions.view.saveAs,
-                                actions.view.calibrate,
                                 actions.tool.pan,         actions.tool.reviewBox,
                                 actions.tool.ruler}) {
             shortcuts_->registerAction(action);

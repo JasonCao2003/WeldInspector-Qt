@@ -140,9 +140,6 @@ void ImageCanvas::setEmptyHint(const QString& hint) {
 }
 
 void ImageCanvas::clearImage() {
-    // 换图必须退出标定 —— 标定线是钉在某一幅影像上的，换了图之后
-    // 那条线的像素数属于上一张。
-    cancelSpacingCalibration();
     image_ = ImageData();
     sourceImage_ = ImageData();
     pixmap_ = QPixmap();
@@ -977,9 +974,7 @@ void ImageCanvas::drawForeground(QPainter* painter, const QRectF& rect) {
     // -- 十字光标 ---------------------------------------------------------
     // 1px 实线、#7F7F7F。只用一种样式：游标初级/中级/高级三个按钮已随
     // 工具栏裁剪移除，留着粗十字与读数气泡的分支就是永远走不到的代码。
-    // ⚠️ 标定期间不画十字光标：标定线也是从光标处拉出来的，
-    //    两套线叠在一起用户分不清哪条是要量的那条。
-    if (crosshairVisible_ && crosshairInside_ && !image_.isNull() && !calibratingSpacing_) {
+    if (crosshairVisible_ && crosshairInside_ && !image_.isNull()) {
         painter->save();
         QPen pen(QColor(Theme::Canvas::kCrosshair), 1.0);
         pen.setCosmetic(true);  ///< 不随缩放变粗
@@ -990,9 +985,6 @@ void ImageCanvas::drawForeground(QPainter* painter, const QRectF& rect) {
         painter->drawLine(QPointF(0.0, y), QPointF(viewportRect.width(), y));
         painter->restore();
     }
-
-    // -- 像素间距标定线 ---------------------------------------------------
-    drawCalibrationOverlay(painter);
 
     // -- 图上测距线 -------------------------------------------------------
     drawMeasurements(painter);
@@ -1044,7 +1036,7 @@ void ImageCanvas::drawForeground(QPainter* painter, const QRectF& rect) {
     // -- 选中 / 悬停框的缩放把手 -------------------------------------------
     // 画在橡皮筋之后、空影像提示之前：把手要在所有框之上，
     // 否则会被后画的框盖住，看得见抓不着。
-    if (toolMode_ == ToolMode::kDraw && !calibratingSpacing_) {
+    if (toolMode_ == ToolMode::kDraw) {
         drawResizeHandles(painter);
     }
 
@@ -1075,9 +1067,7 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* event) {
         measureCurrentImage_ = imagePos;
         viewport()->update();
     }
-    if (draggingSpacing_) {
-        handleCalibrationMove(imagePos);
-    } else if (dragging_ && panning_) {
+    if (dragging_ && panning_) {
         // 拖拽平移：按视口位移反向拖滚动条。
         const QPointF delta = event->position() - panStartViewPos_;
         horizontalScrollBar()->setValue(panStartH_ - int(delta.x()));
@@ -1089,14 +1079,14 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent* event) {
         // 没在拖拽时才算悬停 —— 拖动过程中光标要保持，否则手一抖光标
         // 就从「缩放」跳回「箭头」，用户会以为操作断了。
         const bool editMode = toolMode_ == ToolMode::kDraw || toolMode_ == ToolMode::kInspect;
-        const int hovered = (editMode && !calibratingSpacing_ && !measureEnabled_)
+        const int hovered = (editMode && !measureEnabled_)
                                 ? hitTestOverlay(imagePos)
                                 : -1;
         if (hovered != hoveredOverlay_) {
             hoveredOverlay_ = hovered;
             viewport()->update();  ///< 把手要跟着换框
         }
-        if (editMode && !calibratingSpacing_ && !measureEnabled_) {
+        if (editMode && !measureEnabled_) {
             setCursor(cursorForPosition(imagePos));
         }
     }
@@ -1143,12 +1133,6 @@ void ImageCanvas::mousePressEvent(QMouseEvent* event) {
         }
     }
 
-    // 标定优先：它是被按钮触发的一次性模态，期间画布上只有这一件事可做。
-    if (handleCalibrationPress(imagePos)) {
-        event->accept();
-        return;
-    }
-
     // 工具优先：命中就自己处理完，不再走默认的命中 / 选中逻辑。
     // 早先这里内联了一大段「框命中 → 选中 → 拖动 / 画新框」的分发，
     // 导致 ToolMode 形同虚设 —— 无论切到哪个工具，行为都一样。
@@ -1176,11 +1160,6 @@ void ImageCanvas::mousePressEvent(QMouseEvent* event) {
 void ImageCanvas::mouseReleaseEvent(QMouseEvent* event) {
     const QPointF imagePos = viewToImage(event->position());
     dragCurrentImage_ = imagePos;
-
-    if (calibratingSpacing_ && handleCalibrationRelease(imagePos)) {
-        event->accept();
-        return;
-    }
 
     if (toolMode_ != ToolMode::kInspect || dragging_ || drawingOverlay_ ||
         movingOverlay_) {
@@ -1279,138 +1258,7 @@ void ImageCanvas::scheduleFitAfterResize() {
     fittingAfterResize_ = false;
 }
 
-// -- 像素间距标定 --------------------------------------------------------
-
-void ImageCanvas::beginSpacingCalibration() {
-    if (sourceImage_.isNull()) return;
-    calibratingSpacing_ = true;
-    draggingSpacing_ = false;
-    spacingStartImage_ = {};
-    spacingEndImage_ = {};
-    setCursor(Qt::CrossCursor);
-    // 标定期间关掉十字光标 —— 两条十字线叠在一起，用户分不清哪条是
-    // 标定线。
-    viewport()->update();
-}
-
-void ImageCanvas::cancelSpacingCalibration() {
-    if (!calibratingSpacing_) return;
-    calibratingSpacing_ = false;
-    draggingSpacing_ = false;
-    spacingStartImage_ = {};
-    spacingEndImage_ = {};
-    // 恢复成当前工具该有的光标。
-    setToolMode(toolMode_);
-    emit spacingCalibrationCancelled();
-    viewport()->update();
-}
-
-bool ImageCanvas::handleCalibrationPress(const QPointF& imagePos) {
-    if (!calibratingSpacing_) return false;
-    draggingSpacing_ = true;
-    spacingStartImage_ = imagePos;
-    spacingEndImage_ = imagePos;
-    return true;
-}
-
-void ImageCanvas::handleCalibrationMove(const QPointF& imagePos) {
-    if (!draggingSpacing_) return;
-    spacingEndImage_ = imagePos;
-    viewport()->update();
-}
-
-bool ImageCanvas::handleCalibrationRelease(const QPointF& imagePos) {
-    if (!draggingSpacing_) return calibratingSpacing_;
-    draggingSpacing_ = false;
-    spacingEndImage_ = imagePos;
-
-    const QPointF delta = spacingEndImage_ - spacingStartImage_;
-    const double pixels = std::hypot(delta.x(), delta.y());
-    // ⚠️ 太短的线一律丢弃。两个像素之间的间距推不出每毫米多少像素 ——
-    //    用户手一抖点一下，就会得到一个大得离谱的 mm/pixel，之后所有
-    //    长度读数都错，而且界面上完全看不出来。
-    if (pixels < 5.0) {
-        spacingStartImage_ = {};
-        spacingEndImage_ = {};
-        emit spacingCalibrationCancelled();
-        calibratingSpacing_ = false;
-        setToolMode(toolMode_);
-        viewport()->update();
-        return true;
-    }
-
-    calibratingSpacing_ = false;
-    setToolMode(toolMode_);
-    emit spacingCalibrationLineDrawn(pixels);
-    viewport()->update();
-    return true;
-}
-
-void ImageCanvas::drawCalibrationOverlay(QPainter* painter) {
-    if (!calibratingSpacing_ || sourceImage_.isNull()) return;
-
-    // 起点已经按下但还在拖 → 画实时线；还没按下 → 只在光标处给个提示。
-    painter->save();
-    if (draggingSpacing_) {
-        const QPointF a = mapFromScene(spacingStartImage_);
-        const QPointF b = mapFromScene(spacingEndImage_);
-
-        QPen pen(QColor(Theme::Canvas::kSelection), 1.5, Qt::DashLine);
-        pen.setCosmetic(true);
-        painter->setPen(pen);
-        painter->drawLine(a, b);
-
-        // 两端各画一个短竖线，像标注尺寸的界线。
-        const QPointF normal = QPointF(-(b - a).y(), (b - a).x());
-        const double length = std::hypot(normal.x(), normal.y());
-        if (length > 1e-6) {
-            const QPointF unit = normal / length * 6.0;
-            painter->drawLine(a - unit, a + unit);
-            painter->drawLine(b - unit, b + unit);
-        }
-
-        // 实时像素长度。这是用户唯一能核对的数字 —— 他要知道自己
-        // 拉的是不是那条 100mm 的参考线。
-        const double pixels = std::hypot((spacingEndImage_ - spacingStartImage_).x(),
-                                         (spacingEndImage_ - spacingStartImage_).y());
-        const QString text = QStringLiteral("%1 px").arg(pixels, 0, 'f', 1);
-        QFont font = painter->font();
-        font.setPointSize(10);
-        painter->setFont(font);
-        const QFontMetrics metrics(font);
-        const QRect box = metrics.boundingRect(text).adjusted(-6, -3, 6, 3);
-        const QPointF anchor((a.x() + b.x()) / 2.0 + 10.0, (a.y() + b.y()) / 2.0 - 10.0);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(Theme::Canvas::kOverlayBg));
-        painter->drawRect(QRectF(anchor, box.size()));
-        painter->setPen(QColor(Theme::Canvas::kOverlayText));
-        painter->drawText(QRectF(anchor, box.size()), Qt::AlignCenter, text);
-    } else {
-        // 还没起手：给一句操作提示，免得用户不知道现在该干什么。
-        const QString text = QStringLiteral("沿已知尺寸拖一条参考线（Esc 取消）");
-        QFont font = painter->font();
-        font.setPointSize(10);
-        painter->setFont(font);
-        const QFontMetrics metrics(font);
-        const QRect box = metrics.boundingRect(text).adjusted(-6, -3, 6, 3);
-        const QPointF anchor(8.0, 8.0);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(Theme::Canvas::kOverlayBg));
-        painter->drawRect(QRectF(anchor, box.size()));
-        painter->setPen(QColor(Theme::Canvas::kOverlayText));
-        painter->drawText(QRectF(anchor, box.size()), Qt::AlignCenter, text);
-    }
-    painter->restore();
-}
-
 void ImageCanvas::keyPressEvent(QKeyEvent* event) {
-    // Esc 退出标定。放在这里而不是页面上，是因为标定模式下画布拿走了
-    // 焦点 —— 页面收不到这个按键。
-    if (event->key() == Qt::Key_Escape && calibratingSpacing_) {
-        cancelSpacingCalibration();
-        event->accept();
-        return;
-    }
     // Esc 取消**进行中**的测距（第一条线未落定时）。已完成的线保留，
     // 用右键清空。
     if (event->key() == Qt::Key_Escape && measuring_) {
@@ -1471,11 +1319,6 @@ void ImageCanvas::keyPressEvent(QKeyEvent* event) {
     QGraphicsView::keyPressEvent(event);
 }
 
-void ImageCanvas::focusOutEvent(QFocusEvent* event) {
-    // 画布失焦（用户去点属性面板）时**不**取消标定 —— 用户的动线就是
-    // 「点按钮 → 到图上拉线」，中途点一下别处很常见。取消会让线白拉。
-    QGraphicsView::focusOutEvent(event);
-}
 // -- 叠加框的拖动与缩放 -------------------------------------------------------
 
 /// 把手的绘制半径（视口像素）。它是**屏幕尺寸**，不随缩放变 ——

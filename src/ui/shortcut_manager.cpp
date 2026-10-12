@@ -25,7 +25,7 @@ bool ShortcutManager::isReservedKey(const QKeySequence& sequence) {
     // 不同形式（`Esc` / `Escape`），逐字符串比会漏。
     //
     // ⚠️ 这几个键不放开，理由是它们都是**退路**：
-    //    Esc    —— 取消标定 / 关对话框。改掉之后模态状态退不出来。
+    //    Esc    —— 关对话框。改掉之后模态状态退不出来。
     //    Space  —— 「拖动画布」的临时修饰，画布代码里按空格判断。
     //    方向键 —— 表格与列表的键盘导航，抢掉会让列表没法用键盘走。
     const QKeySequence escaped(Qt::Key_Escape);

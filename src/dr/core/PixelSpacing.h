@@ -4,7 +4,7 @@
 // 探测器与 CR 板的采样间距通常相等，但**不能假设**：某些采集链会做
 // 非等比缩放，非等比时长度换算必须分别乘 sx/sy（见 Geometry）。
 //
-// 取值优先级（Prompt §5.3）：项目文件 > DICONDE Tag > 手动校正 > 设备缺省 0.0313 > 未标定 1.0。
+// 取值优先级：项目文件 > DICONDE Tag > 设备缺省 0.0313 > 未标定 1.0。
 // 优先级体现为 Source 枚举，UI 用来提示「当前这个间距是怎么来的」。
 //
 // ⚠️ 本文件属 core 层：**不得 include <QtWidgets>**，也不得触碰 DCMTK/GDCM。
@@ -23,7 +23,7 @@ public:
     enum class Source {
         kDefault = 0,    ///< 用出厂默认值 1.0 mm/px（**未标定**，物理换算拒绝）
         kFallback = 1,   ///< 影像不带间距数据时的设备缺省值 0.0313 mm/px
-        kManual = 2,     ///< 用户在「像素间距校正」里拉线量出来的
+        kManual = 2,     ///< 调用方直接给定数值（构造 PixelSpacing(x, y) 的默认来源）
         kDicomTag = 3,   ///< 从 (0028,0030) / (0018,1164) 读到
         kProjectFile = 4 ///< 从评定 JSON 的 pixelSpacing 段读到
     };
@@ -33,8 +33,8 @@ public:
     /// 无间距数据时的设备缺省值（mm/px）。
     ///
     /// ⚠️ 这是**假定值、不是量出来的**：本机射线源（见 Dicom源信息）的
-    ///    (0028,0030) 恒为 0.0313\0.0313。既没有 DICOM 间距、也没有人工
-    ///    标定的图（JPG/PNG/TIFF…）按它换算，好过让刻度尺退化成 px。
+    ///    (0028,0030) 恒为 0.0313\0.0313。没有 DICOM 间距的图
+    ///    （JPG/PNG/TIFF…）按它换算，好过让刻度尺退化成 px。
     ///    来源标成 kFallback，UI 用 pixelSpacingSourceName() 明示是缺省值。
     ///    常量定义在 core/imaging_defaults.h（weldcore 也要用同一个值）。
     static constexpr double kFallbackMillimeters = weld::kDefaultPixelSpacingMm;
@@ -89,12 +89,12 @@ public:
     /// 解析 DICOM 的 PixelSpacing 字符串："0.2\\0.2"。
     ///
     /// 只取第一个值作为等方间距（X=Y）；DICOM 的两个值分别是行/列间距，
-    /// 多数采集链两者相同，差异项由「像素间距校正」覆盖。
+    /// 多数采集链两者相同，这里按等方处理。
     /// @return 解析失败返回 kDefault 来源的空对象。
     static PixelSpacing fromDicomString(const QString& text);
 
     /// 设备缺省间距（0.0313 mm/px，来源 kFallback）。
-    /// 影像既无 DICOM 间距、又无人工标定时用它兜底，让刻度尺仍能换算 mm。
+    /// 影像无 DICOM 间距时用它兜底，让刻度尺仍能换算 mm。
     static PixelSpacing fallbackDefault();
 
     /// 序列化为 DICOM 风格："0.200\\0.200"。

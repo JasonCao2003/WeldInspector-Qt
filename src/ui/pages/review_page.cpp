@@ -202,7 +202,6 @@ void ReviewPage::connectToolBars() {
     bind(view.rotateCw, &ReviewPage::onRotateCw);
     bind(view.dicomTagInfo, &ReviewPage::onShowTags);
     bind(view.saveAs, &ReviewPage::onExportAs);
-    bind(view.calibrate, &ReviewPage::onCalibrateRequested);
 
     // -- 第二行：画布操作（3 项）------------------------------------------
     // ⚠️ 直尺用 toggled 而**不是** triggered：它是可勾选的开关，
@@ -257,11 +256,6 @@ void ReviewPage::connectPanels() {
     //    悬空连接，将来重构时极难查。
     connect(canvas_, &dr::ImageCanvas::overlayDoubleClicked, this,
             &ReviewPage::onCanvasOverlayDoubleClicked);
-    connect(canvas_, &dr::ImageCanvas::spacingCalibrationLineDrawn, this,
-            &ReviewPage::onSpacingLineDrawn);
-    connect(canvas_, &dr::ImageCanvas::spacingCalibrationCancelled, this, [this] {
-        emit statusMessage(QStringLiteral("已取消像素间距标定"));
-    });
     connect(canvas_, &dr::ImageCanvas::measurementAdded, this, [this](double pixels) {
         // 图上标签会显示 mm / px，这里只报一句「落了一条线」。
         emit statusMessage(QStringLiteral("已添加测距线（%1 px）").arg(pixels, 0, 'f', 1));
@@ -336,7 +330,7 @@ bool ReviewPage::eventFilter(QObject* watched, QEvent* event) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             if (mouse->button() == Qt::LeftButton) {
                 canvasPressViewPos_ = mouse->position();
-                canvasClickPending_ = !canvas_->isCalibratingSpacing();
+                canvasClickPending_ = true;
             } else if (mouse->button() == Qt::RightButton &&
                        !canvas_->isMeasureEnabled()) {
                 canvasRightPressViewPos_ = mouse->position();
@@ -349,8 +343,7 @@ bool ReviewPage::eventFilter(QObject* watched, QEvent* event) {
                 const QPointF delta = mouse->position() - canvasPressViewPos_;
                 const bool isClick = qAbs(delta.x()) <= 4.0 && qAbs(delta.y()) <= 4.0;
                 // ⚠️ 测距模式下点击是在量距离，不能再弹「复核操作」对话框。
-                if (isClick && !canvas_->isCalibratingSpacing() &&
-                    !canvas_->isMeasureEnabled()) {
+                if (isClick && !canvas_->isMeasureEnabled()) {
                     const int hit =
                         canvas_->hitTestOverlay(canvas_->viewToImage(mouse->position()));
                     if (hit >= 0) {
@@ -419,17 +412,6 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
     QAction* fitWidth = menu.addAction(QStringLiteral("适应宽度"));
     menu.addSeparator();
 
-    // 人工标定（像素间距）清除入口。⚠️ 人工标定优先级最高，会把 DICOM 标签 /
-    // 设备缺省压掉；标错一次（例如标定测试时随手填了个数）之后刻度尺就一直是
-    // 那个错值，而没有别的地方能撤销它 —— 所以在这里给一个明确出口。
-    const bool hasManualCalibration =
-        record_.value(QStringLiteral("pixel_size_mm")).toDouble() > 0.0;
-    QAction* clearSpacing = menu.addAction(QStringLiteral("清除间距标定（恢复 DICOM/默认）"));
-    clearSpacing->setEnabled(hasManualCalibration);
-    clearSpacing->setToolTip(
-        QStringLiteral("丢掉人工拉的间距标定，改回 DICOM 标签或设备缺省"));
-    menu.addSeparator();
-
     QUndoStack* stack = defectPanel_->undoStack();
     QAction* undo = menu.addAction(QStringLiteral("撤销"));
     undo->setEnabled(stack != nullptr && stack->canUndo());
@@ -441,8 +423,6 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
         defectPanel_->setOverlaysHidden(!defectPanel_->overlaysHidden());
     } else if (chosen == fitWidth) {
         canvas_->fitToWidth();
-    } else if (chosen == clearSpacing && hasManualCalibration) {
-        onClearSpacingCalibration();
     } else if (chosen == undo && stack != nullptr) {
         stack->undo();
     } else if (chosen == redo && stack != nullptr) {
@@ -529,7 +509,8 @@ void ReviewPage::loadRecord(qint64 imageId) {
 
     imageId_ = imageId;
     record_ = record;
-    spacing_ = spacingFromRecord(record);
+    // 间距先按设备缺省占位；解码完成后 onRawReady 会用 DICOM 标签（若有）覆盖。
+    spacing_ = dr::PixelSpacing::fallbackDefault();
 
     // ⚠️ 换图**不重置工具**：当前是拖动 / 框选 / 测距 / 选择就沿用。
     //    进入复核页的默认工具由 connectToolBars / onEntered 设为「拖动画布」。
@@ -560,14 +541,6 @@ void ReviewPage::loadRecord(qint64 imageId) {
 
     loader_->load(imageId, originalPath, previewPath);
     emit statusMessage(QStringLiteral("正在载入 %1 …").arg(record.value(QStringLiteral("file_name")).toString()));
-}
-
-dr::PixelSpacing ReviewPage::spacingFromRecord(const QVariantMap& record) const {
-    const QVariant mm = record.value(QStringLiteral("pixel_size_mm"));
-    if (!mm.isValid() || mm.isNull() || mm.toDouble() <= 0.0) return {};
-    // 来源标成 kProjectFile：间距是用户在人工复核标定的，属于「项目数据」。
-    return dr::PixelSpacing(mm.toDouble(), mm.toDouble(), QStringLiteral("mm"),
-                            dr::PixelSpacing::Source::kProjectFile);
 }
 
 void ReviewPage::onPlaceholderReady(qint64 imageId, const QPixmap& pixmap) {
@@ -602,17 +575,11 @@ void ReviewPage::onRawReady(qint64 imageId, const dr::ImageData& image,
     }
 
     image_ = image;
-    // ⚠️ 优先级：DB 里的人工标定 > 解码结果。人工标定的值可能与设备记录不同
-    //    （换过放大倍率），不能被覆盖。解码层（RawDecoder）已保证「有 (0028,0030)
-    //    就用它、没有就用设备缺省 0.0313」，所以正常情况下 spacing 总是可用的；
-    //    兜底分支只是防御（例如以后新增的解码来源忘了带间距）。
-    if (spacing_.isCalibrated()) {
-        // 保持 DB 里的人工标定。
-    } else if (spacing.isCalibrated()) {
-        spacing_ = spacing;
-    } else {
-        spacing_ = dr::PixelSpacing::fallbackDefault();
-    }
+    // 像素间距口径：DICOM 标签 > 设备缺省 0.0313。解码层（RawDecoder）已保证
+    // 「有 (0028,0030) / (0018,1164) 就用它、没有就用设备缺省」，所以这里直接
+    // 用解码结果即可；兜底分支只是防御（例如以后新增的解码来源忘了带间距）。
+    // ⚠️ 不再有人工标定覆盖 —— 间距只认 DICOM 标签或设备缺省。
+    spacing_ = spacing.isCalibrated() ? spacing : dr::PixelSpacing::fallbackDefault();
     image_.setSpacing(spacing_);
     image_.setSourcePath(record_.value(QStringLiteral("file_path")).toString());
     image_.setMeta(tags);
@@ -913,119 +880,7 @@ void ReviewPage::onRulerToggled(bool checked) {
         emit statusMessage(QStringLiteral("已退出直尺测距"));
     }
 }
-// -- 标定 / 导入 / 导出 -------------------------------------------------------
-
-void ReviewPage::onCalibrateRequested() {
-    if (repo_ == nullptr || imageId_ <= 0) return;
-
-    // ⚠️ 改成「先拉线、再输 mm」。Prompt §4.1 第 21 项要求的是
-    //    「在图上拉一条已知长度的参考线，输入实际 mm 值，反算 mm/pixel」。
-    //    只让用户敲一个数字（旧做法）等于让他自己心算 —— 而 mm/pixel
-    //    这个数一旦敲错，之后所有长度与面积读数都是错的，界面上却
-    //    完全看不出来。
-    if (!canvas_->hasImage()) {
-        emit statusMessage(QStringLiteral("原图尚未解码完成，无法标定"));
-        return;
-    }
-    if (canvas_->isCalibratingSpacing()) {
-        // 再点一次当作取消。用户找不到 Esc 时的退路。
-        canvas_->cancelSpacingCalibration();
-        emit statusMessage(QStringLiteral("已取消标定"));
-        return;
-    }
-
-    canvas_->beginSpacingCalibration();
-    emit statusMessage(QStringLiteral("请在图上沿一段已知尺寸拖出参考线（如像质计上的 100mm），"
-                          "松开后输入实际毫米数。Esc 取消。"));
-}
-
-void ReviewPage::onSpacingLineDrawn(double pixelLength) {
-    if (pixelLength <= 0.0 || repo_ == nullptr || imageId_ <= 0) return;
-
-    bool accepted = false;
-    // ⚠️ 默认值给「100 mm」而不是上一次的 mm/px：这条线通常量的是
-    //    像质计上的 100mm 段，给个有依据的默认值比给个抽象数字好用。
-    const double millimeters = QInputDialog::getDouble(
-        this, QStringLiteral("像素间距标定"),
-        QStringLiteral("刚才那条参考线代表多少毫米？\n（测得 %1 像素）").arg(pixelLength, 0, 'f', 1),
-        100.0, 0.01, 10000.0, 3, &accepted);
-    if (!accepted || millimeters <= 0.0) {
-        emit statusMessage(QStringLiteral("已取消标定"));
-        return;
-    }
-
-    // 换算在更上层做：画布只报像素数，不知道这条线代表多少毫米。
-    const double millimetersPerPixel = millimeters / pixelLength;
-    // 上下限是**物理**边界，不是随手定的：DR 平板像素间距通常在
-    // 0.05~1.5 mm/px 之间。落在这个范围外，几乎一定是用户把
-    // 「这条线代表多少毫米」输错了（比如输了 100 而实际是 10）。
-    if (millimetersPerPixel < 0.005 || millimetersPerPixel > 5.0) {
-        QMessageBox::warning(
-            this, QStringLiteral("标定数值可疑"),
-            QStringLiteral("算出的像素间距为 %1 mm/px，超出 DR 平板的常见范围（0.005 ~ 5 mm/px）。\n\n"
-               "参考线 %2 像素代表 %3 mm —— 请核对这两项是否正确。")
-                .arg(millimetersPerPixel, 0, 'f', 6)
-                .arg(pixelLength, 0, 'f', 1)
-                .arg(millimeters, 0, 'f', 3));
-        emit statusMessage(QStringLiteral("标定已放弃（数值超出合理范围）"));
-        return;
-    }
-
-    int updated = 0;
-    try {
-        // calibrate 会写 pixel_size_mm 并**回算该影像所有有效缺陷的 mm 尺寸**。
-        updated = repo_->calibrate(imageId_, millimetersPerPixel);
-    } catch (const std::exception& error) {
-        QMessageBox::warning(this, QStringLiteral("标定失败"), QString::fromUtf8(error.what()));
-        return;
-    }
-
-    record_ = repo_->getImage(imageId_);
-    spacing_ = spacingFromRecord(record_);
-    canvas_->setSpacing(spacing_);
-    defectPanel_->setImage(record_, repo_->listDefects(imageId_, true));
-    refreshOverlays();
-
-    Logger::instance().app(
-        QStringLiteral("INFO"), QString::fromLatin1(kLogger),
-        QStringLiteral("标定 image=%1 参考线=%2px / %3mm → pixel_size_mm=%4 回算 %5 个缺陷")
-            .arg(imageId_)
-            .arg(pixelLength, 0, 'f', 1)
-            .arg(millimeters, 0, 'f', 3)
-            .arg(millimetersPerPixel, 0, 'f', 6)
-            .arg(updated));
-    emit statusMessage(QStringLiteral("标定完成：参考线 %1 px = %2 mm → %3 mm/px（已回算 %4 个缺陷）")
-                           .arg(pixelLength, 0, 'f', 1)
-                           .arg(millimeters, 0, 'f', 3)
-                           .arg(millimetersPerPixel, 0, 'f', 6)
-                           .arg(updated));
-}
-
-void ReviewPage::onClearSpacingCalibration() {
-    if (repo_ == nullptr || imageId_ <= 0) return;
-    // 清除会把右栏缺陷的 mm 按新间距重算 —— 先处理未确认改动，避免冲掉。
-    if (!resolvePendingChanges(QStringLiteral("清除间距标定"))) return;
-
-    int updated = 0;
-    try {
-        updated = repo_->clearCalibration(imageId_);
-    } catch (const std::exception& error) {
-        QMessageBox::warning(this, QStringLiteral("清除标定失败"), QString::fromUtf8(error.what()));
-        return;
-    }
-
-    // 重载一次：清除后有效间距变成 DICOM 标签 / 设备缺省，解码结果里的 spacing
-    // 正好就是它 —— 比在这里重复一遍「标签还是缺省」的判定干净。
-    loadRecord(imageId_);
-
-    Logger::instance().app(QStringLiteral("INFO"), QString::fromLatin1(kLogger),
-                           QStringLiteral("清除标定 image=%1 回算 %2 个缺陷")
-                               .arg(imageId_)
-                               .arg(updated));
-    emit statusMessage(
-        QStringLiteral("已清除间距标定 —— 改用 DICOM 标签 / 设备缺省（已回算 %1 个缺陷）")
-            .arg(updated));
-}
+// -- 导出 ---------------------------------------------------------------------
 
 void ReviewPage::onGradeConfirmed() {
     if (repo_ != nullptr && imageId_ > 0) record_ = repo_->getImage(imageId_);
@@ -1240,8 +1095,8 @@ void ReviewPage::onShowTags() {
     if (!requireImage(QStringLiteral("DICOM Tag 信息"))) return;
 
     dr::TagViewerDialog dialog(this);
-    // ⚠️ 摘要里的「间距」要区分「读到 DICOM Tag」与「人工标定」——
-    //    两者来源不同、可信度也不同，混在一起会让人以为 DICOM 里就有。
+    // ⚠️ 摘要里的「间距」要区分「读到 DICOM Tag」与「设备缺省」——
+    //    来源不同、可信度也不同，混在一起会让人以为 DICOM 里就有。
     QString summary = QStringLiteral("文件：%1\n尺寸：%2 × %3 px　位深：16 bit\n像素间距：%4")
                           .arg(QFileInfo(record_.value(QStringLiteral("file_name"))
                                              .toString())

@@ -243,22 +243,6 @@ public:
     /// 当用鼠标悬停在把手 / 框上时的光标形状。供测试断言。
     Qt::CursorShape cursorForPosition(const QPointF& imagePos) const;
 
-    // -- 像素间距标定（Prompt §4.1 第 21 项）-------------------------------
-    //
-    // ⚠️ 做成「一次性模态」而不是一个 ToolMode。它是被属性面板「间距标定」
-    //    按钮触发的**单次**动作：拉完一条线就结束，不需要用户再去切工具。
-    //    做成 ToolMode 的话，用户拉完线忘了切回来，之后每拖一下都在
-    //    画标定线；而且工具栏上并没有这个工具的位置（用户定的 13 项里没有）。
-
-    /// 进入标定模式：下一次拖拽结束后发出 spacingCalibrationLineDrawn，
-    /// 并自动退出。标定期间鼠标是十字、画布上会画出线与实时像素长度。
-    void beginSpacingCalibration();
-
-    /// 退出标定模式（未完成也算，不发信号）。
-    void cancelSpacingCalibration();
-
-    bool isCalibratingSpacing() const { return calibratingSpacing_; }
-
     // -- 图上测距（直尺）---------------------------------------------------
     //
     // 交互：点第一个点 → 移动鼠标实时预览 → 再点第二个点，落一条测距线。
@@ -351,15 +335,6 @@ signals:
     ///    合并成一个信号后，变更历史里两种动作长得一模一样。
     void overlayResized(int index, const QPointF& topLeft, const QPointF& bottomRight);
 
-    /// 标定线拉完：参数是线的**像素长度**（欧氏距离）。
-    ///
-    /// ⚠️ 只报像素数，不报 mm —— 画布不知道这条线代表多少毫米，
-    ///    那要由用户输入（「这条线是 100mm」），换算在更上层做。
-    void spacingCalibrationLineDrawn(double pixelLength);
-
-    /// 标定被取消（Esc，或画布失去影像）。
-    void spacingCalibrationCancelled();
-
     /// 完成一条测距线。参数是**像素长度**；mm 由上层按当前间距换算
     /// （画布内部画标签时已经自己算过一次）。
     void measurementAdded(double pixelLength);
@@ -388,7 +363,6 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    void focusOutEvent(QFocusEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
 
@@ -447,13 +421,6 @@ private:
     void handleToolMove(const QPointF& imagePos);
     /// 按当前工具解释一次鼠标释放。
     void handleToolRelease(const QPointF& imagePos);
-
-    /// 标定模式下的一次按下 / 移动 / 释放。返回 true 表示事件已被吃掉。
-    bool handleCalibrationPress(const QPointF& imagePos);
-    void handleCalibrationMove(const QPointF& imagePos);
-    bool handleCalibrationRelease(const QPointF& imagePos);
-    /// 画标定线与实时像素长度。
-    void drawCalibrationOverlay(QPainter* painter);
 
     /// 落一条测距线（第二点已确定）。
     void finishMeasurement();
@@ -542,13 +509,6 @@ private:
     QRectF dragOriginRect_;
     /// 鼠标悬停在哪个框上。它决定该给哪个框画把手、光标变成什么样。
     int hoveredOverlay_ = -1;
-
-    // -- 像素间距标定 ------------------------------------------------------
-    // 见 beginSpacingCalibration() 的注释：一次性模态，不是一个 ToolMode。
-    bool calibratingSpacing_ = false;
-    QPointF spacingStartImage_;   ///< 标定线起点（图像坐标）
-    QPointF spacingEndImage_;     ///< 标定线终点（图像坐标）
-    bool draggingSpacing_ = false;
 
     // -- 图上测距 ----------------------------------------------------------
     // ⚠️ Measurement 见公开段（ViewState 要用）。

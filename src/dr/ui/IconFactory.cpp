@@ -258,24 +258,6 @@ void drawRuler(QPainter* painter) {
     }
 }
 
-/// 间距标定：尺寸线（两端箭头 + 两条竖向端线）。
-///
-/// ⚠️ 不能复用直尺（kRuler）：直尺是「在图上量距离」的工具，标定是「量一段
-///    已知长度反算 mm/px」。两者语义不同，图标也必须能一眼分开 ——
-///    尺寸线（箭头夹住的线段）是工程图里「标注长度」的通行画法。
-void drawCalibrate(QPainter* painter) {
-    constexpr double y = 12.0;
-    constexpr double left = 4.0;
-    constexpr double right = 20.0;
-    // 两端端线：读作「量的是这两点之间的距离」。
-    painter->drawLine(QPointF(left, 6.0), QPointF(left, 18.0));
-    painter->drawLine(QPointF(right, 6.0), QPointF(right, 18.0));
-    // 尺寸线 + 双向箭头。
-    painter->drawLine(QPointF(left, y), QPointF(right, y));
-    drawArrowHead(painter, QPointF(left, y), QPointF(right, y), 3.0);
-    drawArrowHead(painter, QPointF(right, y), QPointF(left, y), 3.0);
-}
-
 }  // namespace
 
 QPixmap IconFactory::render(Glyph glyph, int size, const QColor& color) {
@@ -312,7 +294,6 @@ QPixmap IconFactory::render(Glyph glyph, int size, const QColor& color) {
         case Glyph::kPan: drawPan(&painter); break;
         case Glyph::kDrawBox: drawDrawBox(&painter); break;
         case Glyph::kRuler: drawRuler(&painter); break;
-        case Glyph::kCalibrate: drawCalibrate(&painter); break;
     }
 
     painter.end();

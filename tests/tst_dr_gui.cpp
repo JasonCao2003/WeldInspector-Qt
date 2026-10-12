@@ -120,12 +120,6 @@ private slots:
     void fromQImageKeepsSixteenBitExact();
     void lossyImageIsMarkedSoMeasurementCanBeBlocked();
 
-    // -- 像素间距标定（M3）-------------------------------------------------
-    void spacingCalibrationMeasuresTheDraggedLine();
-    void spacingCalibrationRejectsTooShortLine();
-    void spacingCalibrationCancelsOnEscape();
-    void spacingCalibrationCancelsOnImageChange();
-
     // -- 图上测距（直尺）---------------------------------------------------
     void measureToolAddsLineBetweenTwoClicks();
     void measureToolEscCancelsInProgress();
@@ -1464,43 +1458,12 @@ void DrGuiTest::gradeComboKeepsStoredValueStable() {
              QStringLiteral("自定义等级"));
 }
 
-// -- 像素间距标定（M3）------------------------------------------------------
-
 namespace {
-
-/// 在画布上从图像坐标 a 拖到 b，返回过程中发出的标定信号。
-struct CalibrationRun {
-    QVector<double> lengths;
-    int cancels = 0;
-};
-
-CalibrationRun dragCalibration(ImageCanvas& canvas, const QPointF& a, const QPointF& b) {
-    CalibrationRun run;
-    QObject::connect(&canvas, &ImageCanvas::spacingCalibrationLineDrawn, &canvas,
-                     [&run](double pixels) { run.lengths.append(pixels); });
-    QObject::connect(&canvas, &ImageCanvas::spacingCalibrationCancelled, &canvas,
-                     [&run] { ++run.cancels; });
-
-    // ⚠️ 必须显式给 scenePos / globalPos。两参数构造会补上 (0,0)，
-    //    于是 viewToImage() 拿到的坐标全错 —— 事件照样被处理，
-    //    测试照样「通过」，但量的其实是另一个位置。
-    const QPointF viewA = canvas.mapFromScene(a);
-    const QPointF viewB = canvas.mapFromScene(b);
-    const auto send = [&canvas](QEvent::Type type, const QPointF& p, Qt::MouseButton button,
-                                Qt::MouseButtons buttons) {
-        QMouseEvent e(type, p, p, p, button, buttons, Qt::NoModifier);
-        QApplication::sendEvent(canvas.viewport(), &e);
-    };
-    send(QEvent::MouseButtonPress, viewA, Qt::LeftButton, Qt::LeftButton);
-    send(QEvent::MouseMove, viewB, Qt::NoButton, Qt::LeftButton);
-    send(QEvent::MouseButtonRelease, viewB, Qt::LeftButton, Qt::NoButton);
-    return run;
-}
 
 /// 在图像坐标 imagePos 处点一下（按下 + 松开）。
 ///
-/// ⚠️ 同 dragCalibration：必须显式给 scenePos / globalPos，否则 Qt 补
-///    (0,0)，坐标全错而事件照样被处理。
+/// ⚠️ 必须显式给 scenePos / globalPos，否则 Qt 补 (0,0)，坐标全错而
+///    事件照样被处理。
 void clickCanvas(ImageCanvas& canvas, const QPointF& imagePos,
                  Qt::MouseButton button = Qt::LeftButton) {
     const QPointF view = canvas.mapFromScene(imagePos);
@@ -1513,87 +1476,6 @@ void clickCanvas(ImageCanvas& canvas, const QPointF& imagePos,
 }
 
 }  // namespace
-
-void DrGuiTest::spacingCalibrationMeasuresTheDraggedLine() {
-    ImageCanvas canvas;
-    canvas.setImage(makeTestImage(400, 300));
-    canvas.resize(600, 500);
-    canvas.fitToView();
-    canvas.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
-
-    QVERIFY(!canvas.isCalibratingSpacing());
-    canvas.beginSpacingCalibration();
-    QVERIFY(canvas.isCalibratingSpacing());
-
-    // 图像坐标里从 (100,100) 到 (200,100) 正好是 100 像素。
-    const CalibrationRun run = dragCalibration(canvas, QPointF(100, 100), QPointF(200, 100));
-    QCOMPARE(run.lengths.size(), 1);
-    QCOMPARE(run.cancels, 0);
-    // 视图缩放不影响结果 —— 报的是**图像**像素。
-    QVERIFY2(std::abs(run.lengths.first() - 100.0) < 0.5,
-             qPrintable(QStringLiteral("量到 %1 像素，应为 100").arg(run.lengths.first())));
-
-    // 拉完自动退出，不会让用户「拉完还停在标定模式」。
-    QVERIFY2(!canvas.isCalibratingSpacing(), "标定完成后没有自动退出");
-}
-
-void DrGuiTest::spacingCalibrationRejectsTooShortLine() {
-    ImageCanvas canvas;
-    canvas.setImage(makeTestImage(400, 300));
-    canvas.resize(600, 500);
-    canvas.fitToView();
-    canvas.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
-
-    canvas.beginSpacingCalibration();
-
-    // ⚠️ 2 像素的线推不出 mm/px：用户手一抖点一下就会得到一个大得
-    //    离谱的值，之后所有长度读数都错，而界面上完全看不出来。
-    const CalibrationRun run = dragCalibration(canvas, QPointF(100, 100), QPointF(101.5, 100));
-    QVERIFY2(run.lengths.isEmpty(), "过短的线不该产生标定值");
-    QCOMPARE(run.cancels, 1);
-    QVERIFY(!canvas.isCalibratingSpacing());
-}
-
-void DrGuiTest::spacingCalibrationCancelsOnEscape() {
-    ImageCanvas canvas;
-    canvas.setImage(makeTestImage(400, 300));
-    canvas.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
-
-    canvas.beginSpacingCalibration();
-    QVERIFY(canvas.isCalibratingSpacing());
-
-    QSignalSpy cancelled(&canvas, &ImageCanvas::spacingCalibrationCancelled);
-    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-    QApplication::sendEvent(&canvas, &escape);
-
-    QCOMPARE(cancelled.count(), 1);
-    QVERIFY(!canvas.isCalibratingSpacing());
-
-    // 再点一次「标定」按钮也要能取消 —— 用户找不到 Esc 时的退路。
-    canvas.beginSpacingCalibration();
-    QVERIFY(canvas.isCalibratingSpacing());
-    canvas.cancelSpacingCalibration();
-    QVERIFY(!canvas.isCalibratingSpacing());
-}
-
-void DrGuiTest::spacingCalibrationCancelsOnImageChange() {
-    ImageCanvas canvas;
-    canvas.setImage(makeTestImage(400, 300));
-    canvas.beginSpacingCalibration();
-    QVERIFY(canvas.isCalibratingSpacing());
-
-    // ⚠️ 标定线是钉在某一幅影像上的。换图之后那条线的像素数属于上一张 ——
-    //    不退出的话，用户在新图上量出的数会被当成新图的间距。
-    canvas.clearImage();
-    QVERIFY2(!canvas.isCalibratingSpacing(), "换图后仍停在标定模式");
-
-    // 没有影像时也不该进入标定。
-    canvas.beginSpacingCalibration();
-    QVERIFY(!canvas.isCalibratingSpacing());
-}
 
 // -- 图上测距（直尺）----------------------------------------------------------
 
@@ -1740,9 +1622,8 @@ void DrGuiTest::everyGlyphRendersSomething() {
         IconFactory::Glyph::kPan,
         IconFactory::Glyph::kDrawBox,
         IconFactory::Glyph::kRuler,
-        IconFactory::Glyph::kCalibrate,
     };
-    QCOMPARE(glyphs.size(), 14);  ///< 与 ToolBarBuilder 的动作数一致
+    QCOMPARE(glyphs.size(), 13);  ///< 与 ToolBarBuilder 的动作数一致
 
     for (IconFactory::Glyph glyph : glyphs) {
         // 每个输出尺寸都要有内容：16px 上画不出东西的图标在菜单里是空白，
@@ -1782,7 +1663,7 @@ void DrGuiTest::glyphsAreDistinct() {
         IconFactory::Glyph::kRotateCcw,  IconFactory::Glyph::kRotateCw,
         IconFactory::Glyph::kTags,       IconFactory::Glyph::kExportImage,
         IconFactory::Glyph::kPan,        IconFactory::Glyph::kDrawBox,
-        IconFactory::Glyph::kRuler,      IconFactory::Glyph::kCalibrate,
+        IconFactory::Glyph::kRuler,
     };
     for (IconFactory::Glyph glyph : glyphs) {
         const QImage image = IconFactory::render(glyph, 24, color).toImage();
@@ -1791,11 +1672,11 @@ void DrGuiTest::glyphsAreDistinct() {
         fingerprints.insert(QByteArray(reinterpret_cast<const char*>(image.constBits()),
                                        int(image.sizeInBytes())));
     }
-    // ⚠️ 不要求 14 个全不同：kContrastUp / kContrastDown 只差一个 +/−，
+    // ⚠️ 不要求 13 个全不同：kContrastUp / kContrastDown 只差一个 +/−，
     //    本就是一对（互斥的增减），画得几乎一样是**对的**。
     //    但至少要能分出 10 组以上，否则就是成片复制。
     QVERIFY2(fingerprints.size() >= 10,
-             qPrintable(QStringLiteral("14 个字形只有 %1 种图像 —— 有动作在共用图标")
+             qPrintable(QStringLiteral("13 个字形只有 %1 种图像 —— 有动作在共用图标")
                             .arg(fingerprints.size())));
 }
 

@@ -2,7 +2,7 @@
 //
 // ## 布局：两栏
 //
-//   ┌─ 单行工具栏：14 项（看图 / 调图 / 画布操作 / 标定与导出）───────┐
+//   ┌─ 单行工具栏：13 项（看图 / 调图 / 画布操作 / 导出与元数据）─────┐
 //   ├────────────────────────────────────────────────┬──────────────┤
 //   │   ImageCanvas（DR）                            │ 缺陷列表      │
 //   │   16bit + W/L + 测距 + 缺陷叠加框               │ 质量等级      │
@@ -167,7 +167,6 @@ private slots:
 
     void onDefectsChanged();
     void onGradeConfirmed();
-    void onCalibrateRequested();
 
     // -- 工具类（第 2 行工具栏）-------------------------------------------
     void onToolTriggered(QAction* action);
@@ -176,12 +175,6 @@ private slots:
 
     /// 「另存为」：导出 PNG / JPEG / BMP / TIFF + 同名 labelme JSON。
     void onExportAs();
-
-    /// 标定线拉完：把像素长度换算成 mm/px 并落库。
-    void onSpacingLineDrawn(double pixelLength);
-
-    /// 清除人工间距标定（恢复 DICOM 标签 / 设备缺省）。
-    void onClearSpacingCalibration();
 
     /// 构造完整评定文档（导出用）。
     ///
@@ -227,9 +220,6 @@ private:
 
     /// 取消三个工具按钮的勾选，画布进入「选择」态（点缺陷列表时调）。
     void clearActiveTool();
-
-    /// 从 DB 记录里取像素间距（pixel_size_mm），未标定返回默认对象。
-    dr::PixelSpacing spacingFromRecord(const QVariantMap& record) const;
 
     /// 未载入影像时提示并返回 false。
     bool requireImage(const QString& action);
