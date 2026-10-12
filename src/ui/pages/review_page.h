@@ -180,6 +180,9 @@ private slots:
     /// 标定线拉完：把像素长度换算成 mm/px 并落库。
     void onSpacingLineDrawn(double pixelLength);
 
+    /// 清除人工间距标定（恢复 DICOM 标签 / 设备缺省）。
+    void onClearSpacingCalibration();
+
     /// 构造完整评定文档（导出用）。
     ///
     /// 含几何 + 评片表单 + 视图状态 + 像素间距，同时仍是合法 labelme 文件。

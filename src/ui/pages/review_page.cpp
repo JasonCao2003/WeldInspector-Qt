@@ -419,6 +419,17 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
     QAction* fitWidth = menu.addAction(QStringLiteral("适应宽度"));
     menu.addSeparator();
 
+    // 人工标定（像素间距）清除入口。⚠️ 人工标定优先级最高，会把 DICOM 标签 /
+    // 设备缺省压掉；标错一次（例如标定测试时随手填了个数）之后刻度尺就一直是
+    // 那个错值，而没有别的地方能撤销它 —— 所以在这里给一个明确出口。
+    const bool hasManualCalibration =
+        record_.value(QStringLiteral("pixel_size_mm")).toDouble() > 0.0;
+    QAction* clearSpacing = menu.addAction(QStringLiteral("清除间距标定（恢复 DICOM/默认）"));
+    clearSpacing->setEnabled(hasManualCalibration);
+    clearSpacing->setToolTip(
+        QStringLiteral("丢掉人工拉的间距标定，改回 DICOM 标签或设备缺省"));
+    menu.addSeparator();
+
     QUndoStack* stack = defectPanel_->undoStack();
     QAction* undo = menu.addAction(QStringLiteral("撤销"));
     undo->setEnabled(stack != nullptr && stack->canUndo());
@@ -430,6 +441,8 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
         defectPanel_->setOverlaysHidden(!defectPanel_->overlaysHidden());
     } else if (chosen == fitWidth) {
         canvas_->fitToWidth();
+    } else if (chosen == clearSpacing && hasManualCalibration) {
+        onClearSpacingCalibration();
     } else if (chosen == undo && stack != nullptr) {
         stack->undo();
     } else if (chosen == redo && stack != nullptr) {
@@ -986,6 +999,32 @@ void ReviewPage::onSpacingLineDrawn(double pixelLength) {
                            .arg(millimeters, 0, 'f', 3)
                            .arg(millimetersPerPixel, 0, 'f', 6)
                            .arg(updated));
+}
+
+void ReviewPage::onClearSpacingCalibration() {
+    if (repo_ == nullptr || imageId_ <= 0) return;
+    // 清除会把右栏缺陷的 mm 按新间距重算 —— 先处理未确认改动，避免冲掉。
+    if (!resolvePendingChanges(QStringLiteral("清除间距标定"))) return;
+
+    int updated = 0;
+    try {
+        updated = repo_->clearCalibration(imageId_);
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, QStringLiteral("清除标定失败"), QString::fromUtf8(error.what()));
+        return;
+    }
+
+    // 重载一次：清除后有效间距变成 DICOM 标签 / 设备缺省，解码结果里的 spacing
+    // 正好就是它 —— 比在这里重复一遍「标签还是缺省」的判定干净。
+    loadRecord(imageId_);
+
+    Logger::instance().app(QStringLiteral("INFO"), QString::fromLatin1(kLogger),
+                           QStringLiteral("清除标定 image=%1 回算 %2 个缺陷")
+                               .arg(imageId_)
+                               .arg(updated));
+    emit statusMessage(
+        QStringLiteral("已清除间距标定 —— 改用 DICOM 标签 / 设备缺省（已回算 %1 个缺陷）")
+            .arg(updated));
 }
 
 void ReviewPage::onGradeConfirmed() {

@@ -1167,6 +1167,34 @@ int Repository::calibrate(qint64 imageId, double pixelSizeMm) {
     return listDefects(imageId).size();
 }
 
+int Repository::clearCalibration(qint64 imageId) {
+    // ⚠️ 清掉的是**人工标定**（pixel_size_mm = NULL），清完不等于「未标定」：
+    //    有效间距会退到 DICOM 标签或设备缺省（见 effectivePixelSizeMm），
+    //    所以缺陷 mm 要按新的有效间距回算，而不是写成 NULL。
+    updateImage(imageId, {{QStringLiteral("pixel_size_mm"), QVariant()}});
+
+    const std::optional<double> pixelSize = effectivePixelSizeMm(getImage(imageId));
+
+    auto tx = db_.transaction();
+    const QVector<QVariantMap> rows =
+        db_.query(QStringLiteral("SELECT result_id, x_min, y_min, x_max, y_max FROM defect_result "
+                                 "WHERE image_id = ? AND status = ?"),
+                  {imageId, QString::fromLatin1(DEFECT_ACTIVE)});
+    for (const QVariantMap& row : rows) {
+        const DefectMetrics metrics =
+            computeMetrics(row.value(QStringLiteral("x_min")).toDouble(),
+                           row.value(QStringLiteral("y_min")).toDouble(),
+                           row.value(QStringLiteral("x_max")).toDouble(),
+                           row.value(QStringLiteral("y_max")).toDouble(), pixelSize);
+        executeOrThrow(QStringLiteral("UPDATE defect_result SET width_mm = ?, height_mm = ?, "
+                                      "area_mm2 = ?, length_mm = ? WHERE result_id = ?"),
+                       {varOf(metrics.widthMm), varOf(metrics.heightMm), varOf(metrics.areaMm2),
+                        varOf(metrics.lengthMm), row.value(QStringLiteral("result_id"))});
+    }
+    tx.commit();
+    return listDefects(imageId).size();
+}
+
 double Repository::calibrateFromIqi(qint64 imageId) {
     const QVector<QVariantMap> regions = listRegions(imageId);
     for (const QVariantMap& region : regions) {

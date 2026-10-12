@@ -909,6 +909,30 @@ private slots:
         QVERIFY(std::abs(lengthMm() - 4.0) < 1e-9);
     }
 
+    /// 清除人工标定后，回到「DICOM 标签 / 设备缺省」口径。
+    void clearCalibrationRevertsToEffectiveSpacing() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Database db(dir.filePath(QStringLiteral("t.db")));
+        db.initSchema();
+        Repository repo(db, dir.path());
+        repo.syncDefectClasses({QStringLiteral("crack")});
+
+        const qint64 imageId = repo.createImage(makeNewImage());
+        const qint64 defectId =
+            repo.addManualDefect(imageId, QStringLiteral("crack"), makeBox(0, 0, 20, 40));
+
+        repo.calibrate(imageId, 0.1);
+        QVERIFY(std::abs(repo.getDefect(defectId).value(QStringLiteral("length_mm")).toDouble() -
+                         4.0) < 1e-9);
+
+        QVERIFY(repo.clearCalibration(imageId) >= 1);
+        QVERIFY(!repo.getImage(imageId).value(QStringLiteral("pixel_size_mm")).isValid());
+        // 40px × 设备缺省 0.0313 = 1.252（不是 NULL，也不是旧值）。
+        QVERIFY(std::abs(repo.getDefect(defectId).value(QStringLiteral("length_mm")).toDouble() -
+                         1.252) < 1e-9);
+    }
+
     // ---- 日志解析 ----
 
     void logEntriesRoundTripThroughFiles() {

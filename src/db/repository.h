@@ -402,6 +402,10 @@ public:
     /// pixelSizeMm <= 0 ⇒ 抛 std::runtime_error。
     int calibrate(qint64 imageId, double pixelSizeMm);
 
+    /// 清除人工标定（pixel_size_mm = NULL），回到「DICOM 标签 / 设备缺省」，
+    /// 并按新的**有效**间距回算缺陷 mm。返回缺陷数。
+    int clearCalibration(qint64 imageId);
+
     /// 由「像质计」区域反算 pixel_size_mm = 间距 / 像素数。
     /// 没有填全间距与像素数的区域 ⇒ 抛 std::runtime_error。
     double calibrateFromIqi(qint64 imageId);
