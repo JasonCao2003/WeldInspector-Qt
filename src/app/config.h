@@ -16,7 +16,7 @@ namespace weld {
 ///    源文件是 UTF-8，fromLatin1 把每个字节当 Latin-1 码点，窗口标题与
 ///    `--version` 输出全是乱码（"çç©åºè£ç»ç»"），而编译与运行都不报错。
 inline const QString kAppName = QStringLiteral("焊缝智能评片系统");
-inline constexpr const char* kAppVersion = "1.0.0";
+inline constexpr const char* kAppVersion = "1.1.0";
 
 /// 数据目录名。故意用 ASCII —— 部分国产环境对中文路径处理不可靠，
 /// 而这个目录经常被脚本和备份工具按名字引用。
