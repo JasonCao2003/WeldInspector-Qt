@@ -55,6 +55,12 @@ void WindowLevelLut::setInverted(bool inverted) {
     fill();
 }
 
+void WindowLevelLut::setDefault(int windowWidth, int windowLevel) {
+    clampWindow(windowWidth, windowLevel);
+    defaultWindowWidth_ = windowWidth;
+    defaultWindowLevel_ = windowLevel;
+}
+
 void WindowLevelLut::setDefaultFromImage(const ImageData& image) {
     if (image.isNull()) return;
 

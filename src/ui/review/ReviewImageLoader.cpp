@@ -6,6 +6,8 @@
 #include <QThreadPool>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <cmath>
+
 #include "app/logging.h"
 #include "ui/workers.h"  // loadPreview()
 
@@ -50,11 +52,11 @@ void ReviewImageLoader::load(qint64 imageId, const QString& originalPath,
         bool lossy = false;
         const dr::ImageData promoted = dr::ImageData::fromQImage(placeholder.toImage(), &lossy);
         if (promoted.isNull()) {
-            emit rawReady(imageId, {}, {}, {},
+            emit rawReady(imageId, {}, {}, {}, 0, 0,
                           QStringLiteral("预览图抬升为 16bit 失败"));
             return;
         }
-        emit rawReady(imageId, promoted, dr::PixelSpacing(), {},
+        emit rawReady(imageId, promoted, dr::PixelSpacing::fallbackDefault(), {}, 0, 0,
                       QStringLiteral("仅预览图（8bit 有损），窗宽窗位与黑度不可信"));
         return;
     }
@@ -79,7 +81,7 @@ void ReviewImageLoader::load(qint64 imageId, const QString& originalPath,
         }
 
         if (!result.ok()) {
-            emit rawReady(imageId, {}, {}, {},
+            emit rawReady(imageId, {}, {}, {}, 0, 0,
                           QStringLiteral("原图解码失败：%1").arg(result.error));
             return;
         }
@@ -92,7 +94,15 @@ void ReviewImageLoader::load(qint64 imageId, const QString& originalPath,
                 .arg(result.image.height())
                 .arg(result.spacing.isCalibrated() ? result.spacing.toDicomString()
                                                    : QStringLiteral("未标定")));
-        emit rawReady(imageId, result.image, result.spacing, result.tags, QString());
+        // 窗宽窗位：DICOM 标签是 DS（字符串小数），这里取整给画布；0 = 未带。
+        const int windowWidth = result.windowWidth.has_value()
+                                    ? int(std::lround(*result.windowWidth))
+                                    : 0;
+        const int windowLevel = result.windowLevel.has_value()
+                                    ? int(std::lround(*result.windowLevel))
+                                    : 0;
+        emit rawReady(imageId, result.image, result.spacing, result.tags,
+                      windowWidth, windowLevel, QString());
     });
 
     watcher->setFuture(QtConcurrent::run([path] { return dr::io::decodeRaw(path); }));

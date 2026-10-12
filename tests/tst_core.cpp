@@ -875,6 +875,40 @@ private slots:
         QCOMPARE(updated.value(QStringLiteral("width_mm")).toDouble(), 3.0);    // 20*0.15
     }
 
+    /// 判定用「有效像素间距」：人工标定 > DICOM 标签 > 设备缺省 0.0313。
+    void judgeResolvesEffectivePixelSpacing() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Database db(dir.filePath(QStringLiteral("t.db")));
+        db.initSchema();
+        Repository repo(db, dir.path());
+        repo.syncDefectClasses({QStringLiteral("crack")});
+
+        const qint64 imageId = repo.createImage(makeNewImage());
+        repo.addManualDefect(imageId, QStringLiteral("crack"), makeBox(0, 0, 20, 40));
+
+        const auto lengthMm = [&] {
+            const QVector<QVariantMap> defects = repo.judgeImage(imageId).defects;
+            return defects.value(0).value(QStringLiteral("length_mm")).toDouble();
+        };
+
+        // 1) 既无人工标定、也无 DICOM 标签 → 设备缺省 0.0313：40 × 0.0313。
+        QVERIFY(std::abs(lengthMm() - 1.252) < 1e-9);
+
+        // 2) 有 DICOM 标签 → 用标签值（40 × 0.05）。
+        QVariantMap tag;
+        tag.insert(QStringLiteral("name"), QStringLiteral("PixelSpacing"));
+        tag.insert(QStringLiteral("value"), QStringLiteral("0.05\\0.05"));
+        QVariantMap metadata;
+        metadata.insert(QStringLiteral("tags"), QVariantList{tag});
+        repo.updateImage(imageId, QVariantMap{{QStringLiteral("metadata"), metadata}});
+        QVERIFY(std::abs(lengthMm() - 2.0) < 1e-9);
+
+        // 3) 人工标定优先于 DICOM 标签（40 × 0.1）。
+        repo.calibrate(imageId, 0.1);
+        QVERIFY(std::abs(lengthMm() - 4.0) < 1e-9);
+    }
+
     // ---- 日志解析 ----
 
     void logEntriesRoundTripThroughFiles() {

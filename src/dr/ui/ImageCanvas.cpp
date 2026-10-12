@@ -329,6 +329,13 @@ void ImageCanvas::setWindowLevel(int windowWidth, int windowLevel) {
     emit viewStateChanged(zoom_, lut_.windowWidth(), lut_.windowLevel());
 }
 
+void ImageCanvas::setDefaultWindowLevel(int windowWidth, int windowLevel) {
+    lut_.setDefault(windowWidth, windowLevel);
+    lut_.rebuild(lut_.defaultWindowWidth(), lut_.defaultWindowLevel());
+    if (!image_.isNull()) refreshPixmap();
+    emit viewStateChanged(zoom_, lut_.windowWidth(), lut_.windowLevel());
+}
+
 void ImageCanvas::setInverted(bool inverted) {
     if (inverted_ == inverted) return;
     inverted_ = inverted;

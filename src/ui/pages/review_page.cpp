@@ -577,7 +577,7 @@ void ReviewPage::onPlaceholderReady(qint64 imageId, const QPixmap& pixmap) {
 
 void ReviewPage::onRawReady(qint64 imageId, const dr::ImageData& image,
                             const dr::PixelSpacing& spacing, const QVariantMap& tags,
-                            const QString& failed) {
+                            int windowWidth, int windowLevel, const QString& failed) {
     if (imageId != imageId_) return;
     awaitingRaw_ = false;
 
@@ -589,15 +589,26 @@ void ReviewPage::onRawReady(qint64 imageId, const dr::ImageData& image,
     }
 
     image_ = image;
-    // ⚠️ 优先级：DB 里的人工标定 > DICOM Tag。人工标定的值可能与
-    //    设备记录不同（换过放大倍率），不能被 Tag 覆盖。
-    spacing_ = spacing_.isCalibrated() ? spacing_ : spacing;
+    // ⚠️ 优先级：DB 里的人工标定 > 解码结果。人工标定的值可能与设备记录不同
+    //    （换过放大倍率），不能被覆盖。解码层（RawDecoder）已保证「有 (0028,0030)
+    //    就用它、没有就用设备缺省 0.0313」，所以正常情况下 spacing 总是可用的；
+    //    兜底分支只是防御（例如以后新增的解码来源忘了带间距）。
+    if (spacing_.isCalibrated()) {
+        // 保持 DB 里的人工标定。
+    } else if (spacing.isCalibrated()) {
+        spacing_ = spacing;
+    } else {
+        spacing_ = dr::PixelSpacing::fallbackDefault();
+    }
     image_.setSpacing(spacing_);
     image_.setSourcePath(record_.value(QStringLiteral("file_path")).toString());
     image_.setMeta(tags);
 
     canvas_->setImage(image_);
     canvas_->setSpacing(spacing_);
+    // DICOM 自带窗宽窗位时用它初始化，并作为「恢复原图」的目标；
+    // 没带（windowWidth == 0）就让 setImage 的直方图默认生效。
+    if (windowWidth > 0) canvas_->setDefaultWindowLevel(windowWidth, windowLevel);
     // ⚠️ 必须重刷叠加框：占位图阶段的叠加是按 DB 尺寸摆的，
     //    raw 尺寸可能不同（预览图与原图分辨率不一致时）。
     refreshOverlays();

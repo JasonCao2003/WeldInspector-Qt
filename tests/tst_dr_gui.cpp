@@ -12,15 +12,21 @@
 // QActionGroup 在 <QAction> 里只是前置声明，用到 isExclusive()/actions()
 // 必须显式 include。ToolBarBuilder.h 只需要指针，够用。
 #include <QActionGroup>
+#include <QFile>
 #include <QImage>
 #include <QPixmap>
 #include <QScrollBar>
 #include <QSet>
+#include <QTemporaryDir>
 #include <QUndoStack>
 #include <QWheelEvent>
 
+#include <cmath>
+
+#include "core/dicom_probe.h"
 #include "dr/core/Geometry.h"
 #include "dr/core/ImageData.h"
+#include "dr/io/RawDecoder.h"
 #include "dr/model/DefectOverlay.h"
 #include "dr/core/PixelSpacing.h"
 #include "core/rules.h"
@@ -61,6 +67,9 @@ private slots:
     // -- 画布 ---------------------------------------------------------------
     void emptyCanvasStartsAtFullRange();
     void loadingImageSetsDefaultWindowLevel();
+    void defaultWindowLevelFromDicomInitializesReset();
+    void decodeRawReadsDicomSpacingAndWindowLevel();
+    void decodeRawUsesFallbackSpacingForBitmaps();
     void fitAndZoomKeepZoomInRange();
     void zoomAnchorKeepsPointUnderMouse();
     void wheelZoomUsesConfiguredStep();
@@ -227,6 +236,80 @@ void DrGuiTest::loadingImageSetsDefaultWindowLevel() {
 
     // 间距从影像继承。
     QVERIFY(canvas.spacing().isCalibrated());
+}
+
+void DrGuiTest::defaultWindowLevelFromDicomInitializesReset() {
+    ImageCanvas canvas;
+    canvas.resize(400, 300);
+    canvas.setImage(makeTestImage(64, 48));
+
+    // 模拟 DICOM (0028,1051)/(0028,1050)：载入后初始就是这一档，
+    // 而不是直方图分位默认。
+    canvas.setDefaultWindowLevel(4096, 2048);
+    QCOMPARE(canvas.windowWidth(), 4096);
+    QCOMPARE(canvas.windowLevel(), 2048);
+    QCOMPARE(canvas.lut().defaultWindowWidth(), 4096);
+
+    // 用户手动改过 W/L 之后，「恢复默认」回到的是 DICOM 那一档。
+    canvas.setWindowLevel(1000, 500);
+    QCOMPARE(canvas.windowWidth(), 1000);
+    canvas.resetWindowLevel();
+    QCOMPARE(canvas.windowWidth(), 4096);
+    QCOMPARE(canvas.windowLevel(), 2048);
+}
+
+void DrGuiTest::decodeRawReadsDicomSpacingAndWindowLevel() {
+#if WELD_HAVE_GDCM
+    // 端到端：把带 (0028,0030)/(0028,1050)/(0028,1051) 的探针片写到磁盘，
+    // 走真正的 GDCM 读路径，确认 DR 解码器把这三项读出来了 —— 复核页的
+    // 刻度尺换算与窗宽窗位初始化就靠它们。
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("probe_spacing.dcm"));
+    const QByteArray bytes = weld::buildProbeDicomWithSpacingAndWindowLevel();
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), qint64(bytes.size()));
+    }
+
+    const weld::dr::io::RawImage raw = weld::dr::io::decodeRaw(path);
+    QVERIFY2(raw.ok(), qPrintable(raw.error));
+
+    // (0028,0030) PixelSpacing = 0.0313\0.0313，来源是 DICOM 标签。
+    QVERIFY(raw.spacing.isCalibrated());
+    QCOMPARE(int(raw.spacing.source()), int(PixelSpacing::Source::kDicomTag));
+    QVERIFY(std::abs(raw.spacing.xMillimeters() - 0.0313) < 1e-6);
+
+    // (0028,1050) WindowCenter / (0028,1051) WindowWidth。
+    QVERIFY(raw.windowWidth.has_value());
+    QVERIFY(raw.windowLevel.has_value());
+    QCOMPARE(int(std::lround(*raw.windowWidth)), 65535);
+    QCOMPARE(int(std::lround(*raw.windowLevel)), 32767);
+#else
+    QSKIP("当前构建未启用 GDCM");
+#endif
+}
+
+void DrGuiTest::decodeRawUsesFallbackSpacingForBitmaps() {
+    // 位图（PNG/JPG/TIFF…）没有物理间距 → 解码层用设备缺省 0.0313，
+    // 让复核页刻度尺仍能换算 mm，而不是退化成 px。
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("plain.png"));
+    QImage image(16, 16, QImage::Format_RGB888);
+    image.fill(Qt::gray);
+    QVERIFY(image.save(path, "PNG"));
+
+    const weld::dr::io::RawImage raw = weld::dr::io::decodeRaw(path);
+    QVERIFY2(raw.ok(), qPrintable(raw.error));
+    QVERIFY(raw.spacing.isCalibrated());
+    QCOMPARE(int(raw.spacing.source()), int(PixelSpacing::Source::kFallback));
+    QVERIFY(std::abs(raw.spacing.xMillimeters() - 0.0313) < 1e-6);
+
+    // 位图不带窗宽窗位 → 交给画布按直方图定默认。
+    QVERIFY(!raw.windowWidth.has_value());
+    QVERIFY(!raw.windowLevel.has_value());
 }
 
 void DrGuiTest::fitAndZoomKeepZoomInRange() {

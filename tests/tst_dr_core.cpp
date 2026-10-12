@@ -57,12 +57,14 @@ private slots:
     void lutAdjustWidthAndLevel();
     void lutApplyProducesAlignedScanlines();
     void lutResetRestoresDefaults();
+    void lutSetDefaultIsResettable();
 
     // -- Geometry / PixelSpacing ------------------------------------------
 
     void spacingParsesDicomString();
     void spacingConvertsCentimeters();
     void spacingSourceTracking();
+    void spacingFallbackDefaultIsUsable();
     void geometryLengthPixelAndMillimeter();
     void geometryLengthWithAnisotropicSpacing();
     void geometryAreaAndCircle();
@@ -249,6 +251,28 @@ void DrCoreTest::lutResetRestoresDefaults() {
     QVERIFY(lut.isInverted());
 }
 
+void DrCoreTest::lutSetDefaultIsResettable() {
+    // DICOM 窗宽窗位初始化：setDefault 定下「默认」这一档，之后「恢复原图」
+    // 必须回到它，而不是直方图/全量程。
+    WindowLevelLut lut;
+    lut.setDefault(4096, 2048);  ///< 模拟 (0028,1051)/(0028,1050)
+    lut.rebuild(lut.defaultWindowWidth(), lut.defaultWindowLevel());
+    QCOMPARE(lut.windowWidth(), 4096);
+    QCOMPARE(lut.windowLevel(), 2048);
+    QCOMPARE(lut.defaultWindowWidth(), 4096);
+
+    // 用户改过 W/L 之后 reset() 回到 DICOM 那一档。
+    lut.rebuild(1000, 500);
+    lut.reset();
+    QCOMPARE(lut.windowWidth(), 4096);
+    QCOMPARE(lut.windowLevel(), 2048);
+
+    // 越界参数被钳到合法区间，不抛异常。
+    lut.setDefault(0, -5);
+    QCOMPARE(lut.defaultWindowWidth(), 1);  ///< W 下限
+    QCOMPARE(lut.defaultWindowLevel(), 0);
+}
+
 // -- Geometry / PixelSpacing -------------------------------------------------
 
 void DrCoreTest::spacingParsesDicomString() {
@@ -268,6 +292,12 @@ void DrCoreTest::spacingParsesDicomString() {
     QVERIFY(!PixelSpacing::fromDicomString(QStringLiteral("abc")).isCalibrated());
     QVERIFY(!PixelSpacing::fromDicomString(QString()).isCalibrated());
     QVERIFY(!PixelSpacing::fromDicomString(QStringLiteral("-1")).isCalibrated());
+
+    // 解码端清洗后的 " / " 形式也必须认（否则真 DICOM 的间距永远读不出）。
+    const PixelSpacing cleaned = PixelSpacing::fromDicomString(QStringLiteral("0.0313 / 0.0313"));
+    QVERIFY(cleaned.isCalibrated());
+    QCOMPARE(int(cleaned.source()), int(PixelSpacing::Source::kDicomTag));
+    nearlyEqual(cleaned.xMillimeters(), 0.0313, kEps, "cleaned x");
 }
 
 void DrCoreTest::spacingConvertsCentimeters() {
@@ -292,6 +322,25 @@ void DrCoreTest::spacingSourceTracking() {
     QVERIFY(spacing.isCalibrated());
     QCOMPARE(int(spacing.source()), int(PixelSpacing::Source::kManual));
     QVERIFY(!pixelSpacingSourceName(PixelSpacing::Source::kManual).isEmpty());
+}
+
+void DrCoreTest::spacingFallbackDefaultIsUsable() {
+    // 影像既无 DICOM 间距、又无人工标定时，复核页用设备缺省 0.0313 兜底 ——
+    // 它必须**可用于物理换算**，否则刻度尺只会显示 px。
+    const PixelSpacing fallback = PixelSpacing::fallbackDefault();
+    QVERIFY(fallback.isCalibrated());
+    QVERIFY(fallback.isPhysicalValid());
+    nearlyEqual(fallback.xMillimeters(), 0.0313, kEps, "fallback x");
+    nearlyEqual(fallback.yMillimeters(), 0.0313, kEps, "fallback y");
+    QCOMPARE(int(fallback.source()), int(PixelSpacing::Source::kFallback));
+
+    // 来源名称要能区分「设备缺省」与「未标定」，两种都不是空串。
+    QVERIFY(!pixelSpacingSourceName(PixelSpacing::Source::kFallback).isEmpty());
+    QVERIFY(pixelSpacingSourceName(PixelSpacing::Source::kFallback) !=
+            pixelSpacingSourceName(PixelSpacing::Source::kDefault));
+
+    // 与「未标定」占位值（1.0）不是一回事：默认构造仍未标定。
+    QVERIFY(!PixelSpacing().isCalibrated());
 }
 
 void DrCoreTest::geometryLengthPixelAndMillimeter() {

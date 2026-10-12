@@ -26,6 +26,8 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <optional>
+
 #include "dr/core/ImageData.h"
 #include "dr/core/PixelSpacing.h"
 
@@ -41,6 +43,14 @@ struct RawImage {
     QString fileFormat;           ///< "DICOM" / "TIFF" / "IMAGE"
     QString error;                ///< 非空表示失败原因
     bool monochrome1 = false;     ///< MONOCHROME1：显示期需要反相
+
+    /// 窗宽窗位：(0028,1051) WindowWidth / (0028,1050) WindowCenter。
+    /// 无标签（非 DICOM / 设备没写）时 nullopt —— 由画布按直方图定默认。
+    ///
+    /// ⚠️ (0028,1050) 官方叫法是 WindowCenter，但它在线性 VOI 里就是
+    ///    「窗位」，与 WindowLevelLut 的 windowLevel 对应。别被名字骗了。
+    std::optional<double> windowWidth;
+    std::optional<double> windowLevel;
 
     bool ok() const { return error.isEmpty() && !image.isNull(); }
 };

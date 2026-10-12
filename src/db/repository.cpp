@@ -15,6 +15,8 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "core/imaging_defaults.h"
+
 namespace weld {
 namespace {
 
@@ -66,6 +68,44 @@ QVariant varOf(const std::optional<qint64>& value) {
 QVariant varOf(const std::optional<bool>& value) {
     if (!value.has_value()) return QVariant();
     return QVariant(*value ? 1 : 0);
+}
+
+/// 判定用的**有效**像素间距(mm/px)：人工标定 > DICOM 标签 > 设备缺省。
+///
+/// ⚠️ 与复核页刻度尺同一口径（见 core/imaging_defaults.h）：
+///    1. `pixel_size_mm`（人工拉线标定）—— 用户按当前这张片的放大倍率量的，
+///       优先级最高，设备 Tag 可能对不上；
+///    2. DICOM 标签 `(0028,0030) PixelSpacing` / `(0018,1164) ImagerPixelSpacing`
+///       —— 由 core/decode 采集进 `metadata.tags`；
+///    3. 都没有 → 设备缺省 0.0313，而不是让 mm 指标留空。
+///
+/// 注意：这只是**判定**这一侧的口径。core/rules.cpp 的 computeMetrics 仍
+/// 遵守「传 nullopt ⇒ mm 留空」的约定，这里保证传进去的永远不是 nullopt。
+std::optional<double> effectivePixelSizeMm(const QVariantMap& image) {
+    const std::optional<double> calibrated =
+        optDouble(image.value(QStringLiteral("pixel_size_mm")));
+    if (calibrated.has_value() && *calibrated > 0.0) return calibrated;
+
+    const QVariant metadata = image.value(QStringLiteral("metadata"));
+    if (metadata.canConvert<QVariantMap>()) {
+        const QVariantList tags =
+            metadata.toMap().value(QStringLiteral("tags")).toList();
+        for (const QVariant& entry : tags) {
+            const QVariantMap tag = entry.toMap();
+            const QString name = tag.value(QStringLiteral("name")).toString();
+            if (name != QLatin1String("PixelSpacing") &&
+                name != QLatin1String("ImagerPixelSpacing")) {
+                continue;
+            }
+            // 值可能是 "0.0313\0.0313"，也可能是解码端清洗后的 "0.0313 / 0.0313"。
+            QString value = tag.value(QStringLiteral("value")).toString().trimmed();
+            value.replace(QStringLiteral(" / "), QStringLiteral("\\"));
+            bool ok = false;
+            const double first = value.split(QLatin1Char('\\')).first().trimmed().toDouble(&ok);
+            if (ok && first > 0.0) return first;
+        }
+    }
+    return kDefaultPixelSpacingMm;
 }
 
 /// 缺陷快照要记的字段。与 Python 的 _defect_snapshot 逐字对应。
@@ -1014,8 +1054,7 @@ JudgementResult Repository::judgeImage(qint64 imageId) {
     const std::vector<Rule> rules =
         settingsId.has_value() ? loadRuleStructs(*settingsId) : std::vector<Rule>();
 
-    const std::optional<double> pixelSize =
-        optDouble(image.value(QStringLiteral("pixel_size_mm")));
+    const std::optional<double> pixelSize = effectivePixelSizeMm(image);
 
     std::vector<Judgement> judgements;
     judgements.reserve(result.defects.size());
@@ -1028,7 +1067,8 @@ JudgementResult Repository::judgeImage(qint64 imageId) {
                            defect.value(QStringLiteral("x_max")).toDouble(),
                            defect.value(QStringLiteral("y_max")).toDouble(), pixelSize);
 
-        // ⚠️ 未标定时这四个字段写 NULL，不是 0。
+        // 有效间距永远算得出来（人工 > DICOM 标签 > 缺省 0.0313，见
+        // effectivePixelSizeMm），所以这四个字段有值；varOf 的空分支只是防御。
         defect.insert(QStringLiteral("width_mm"), varOf(metrics.widthMm));
         defect.insert(QStringLiteral("height_mm"), varOf(metrics.heightMm));
         defect.insert(QStringLiteral("area_mm2"), varOf(metrics.areaMm2));

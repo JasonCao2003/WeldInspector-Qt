@@ -34,6 +34,19 @@ namespace weld {
 /// 可以避开两代 API 的巨大差异。
 QByteArray buildProbeDicom();
 
+/// 与 buildProbeDicom() 相同的探针片，另带像素间距与窗宽窗位：
+///   (0028,0030) PixelSpacing = "0.0313\0.0313"
+///   (0028,1050) WindowCenter = "32767"
+///   (0028,1051) WindowWidth  = "65535"
+///
+/// 用途：验证 DR 解码器（dr/io/RawDecoder）从 DICOM 里读出间距与窗宽窗位，
+/// 供复核页刻度尺换算与窗宽窗位初始化。
+///
+/// ⚠️ **不能**把这几个 Tag 直接塞进 buildProbeDicom()：core/decode 会按
+///    (0028,1050/1051) 做 VOI 拉伸，8bit 输出会被压平，`dicomProbeDecodes`
+///    的 0..255 动态范围断言就红了。所以做成独立的第二个探针。
+QByteArray buildProbeDicomWithSpacingAndWindowLevel();
+
 }  // namespace weld
 
 #endif  // CORE_DICOM_PROBE_H

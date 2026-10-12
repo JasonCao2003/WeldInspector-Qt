@@ -64,6 +64,14 @@ public:
     /// 分位拉伸才能看清。影像为空时保持全量程不变。
     void setDefaultFromImage(const ImageData& image);
 
+    /// 直接指定默认 W/L（DICOM (0028,1050)/(0028,1051) 初始化用）。
+    ///
+    /// ⚠️ 只改**默认值**，不改当前档 —— 调用方随后需要 reset() 或
+    ///    `rebuild(defaultWindowWidth(), defaultWindowLevel())`。与
+    ///    setDefaultFromImage 的区别：那是按直方图算，这是外部给定。
+    ///    越界参数会被钳到合法区间。
+    void setDefault(int windowWidth, int windowLevel);
+
     int defaultWindowWidth() const { return defaultWindowWidth_; }
     int defaultWindowLevel() const { return defaultWindowLevel_; }
 

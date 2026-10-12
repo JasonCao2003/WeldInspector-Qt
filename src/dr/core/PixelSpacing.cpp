@@ -38,7 +38,13 @@ void PixelSpacing::set(double x, double y, const QString& unit, Source source) {
 PixelSpacing PixelSpacing::fromDicomString(const QString& text) {
     // DICOM 的 PixelSpacing 是反斜杠分隔的 **反向斜杠字符串**（不是 JSON），
     // 形如 "0.2\0.2"。多值时只取第一个（见头文件说明）。
-    const QString trimmed = text.trimmed();
+    //
+    // ⚠️ 但解码端（RawDecoder::normalizeDicomText）为了给 TagViewer 展示，
+    //    会把多值分隔符拼成 " / "。这里两种都要认 —— 否则从**真 DICOM**
+    //    读到的间距永远解析失败（"0.0313 / 0.0313".toDouble() 失败），
+    //    复核页的刻度尺就永远退化成 px。
+    QString trimmed = text.trimmed();
+    trimmed.replace(QStringLiteral(" / "), QStringLiteral("\\"));
     if (trimmed.isEmpty()) return {};
 
     bool ok = false;
@@ -54,6 +60,11 @@ PixelSpacing PixelSpacing::fromDicomString(const QString& text) {
         if (secondOk && candidate > 0.0) second = candidate;
     }
     return PixelSpacing(first, second, QStringLiteral("mm"), Source::kDicomTag);
+}
+
+PixelSpacing PixelSpacing::fallbackDefault() {
+    return PixelSpacing(kFallbackMillimeters, kFallbackMillimeters, QStringLiteral("mm"),
+                        Source::kFallback);
 }
 
 QString PixelSpacing::toDicomString(int decimals) const {
@@ -80,6 +91,9 @@ QString pixelSpacingSourceName(PixelSpacing::Source source) {
             return QStringLiteral("DICOM 标签");
         case PixelSpacing::Source::kManual:
             return QStringLiteral("手动校正");
+        case PixelSpacing::Source::kFallback:
+            return QStringLiteral("默认值（%1 mm/px，设备缺省）")
+                .arg(PixelSpacing::kFallbackMillimeters, 0, 'f', 4);
         case PixelSpacing::Source::kDefault:
             break;
     }

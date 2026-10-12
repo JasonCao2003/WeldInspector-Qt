@@ -54,6 +54,12 @@ public:
     int windowLevel() const { return lut_.windowLevel(); }
     const WindowLevelLut& lut() const { return lut_; }
 
+    /// 用给定 W/L 作为**默认**并立即应用（DICOM 窗宽窗位初始化）。
+    ///
+    /// 与 setWindowLevel() 的区别：它同时改**默认** —— 之后「恢复原图」
+    /// （resetView / resetWindowLevel）回到的是这一档，而不是直方图默认。
+    void setDefaultWindowLevel(int windowWidth, int windowLevel);
+
     void setInverted(bool inverted);
     bool isInverted() const { return inverted_; }
 

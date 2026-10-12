@@ -467,7 +467,20 @@ RawImage decodeRaw(const QString& absolutePath) {
             spacing = PixelSpacing::fromDicomString(
                 tagString(dataset, gdcm::Tag(0x0018, 0x1164)));
         }
+        // 两个 Tag 都没有 → 设备缺省 0.0313（见 Dicom源信息）。在这一层兜底，
+        // 刻度尺换算 / 历史批量导出等**所有**解码路径就都拿到可用间距了，
+        // 不必每个调用方各自兜一次。
+        if (!spacing.isCalibrated()) spacing = PixelSpacing::fallbackDefault();
         result.spacing = spacing;
+
+        // 窗宽窗位：(0028,1050) WindowCenter / (0028,1051) WindowWidth。
+        // ⚠️ 有些设备窗宽写 0（表示「自动」）—— 那种当作没有，让画布按直方图定。
+        const std::optional<double> windowCenter = tagDouble(dataset, gdcm::Tag(0x0028, 0x1050));
+        const std::optional<double> windowWidth = tagDouble(dataset, gdcm::Tag(0x0028, 0x1051));
+        if (windowCenter.has_value() && windowWidth.has_value() && *windowWidth > 0.0) {
+            result.windowLevel = *windowCenter;
+            result.windowWidth = *windowWidth;
+        }
 
         weld::Logger::instance().app(
             QStringLiteral("DEBUG"), QString::fromLatin1(kLogger),
@@ -493,6 +506,9 @@ RawImage decodeRaw(const QString& absolutePath) {
     }
     result.image = ImageData::fromQImage(decoded);
     result.displaySize = decoded.size();
+    // 位图（JPG/PNG/TIFF…）不带物理间距 —— 用设备缺省 0.0313，好过让刻度尺
+    // 退化成 px。
+    result.spacing = PixelSpacing::fallbackDefault();
     if (result.fileFormat.isEmpty()) {
         result.fileFormat = QString::fromLatin1(weld::kFormatImage);
     }

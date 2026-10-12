@@ -65,9 +65,11 @@ signals:
     void placeholderReady(qint64 imageId, const QPixmap& pixmap);
 
     /// 16bit 原值解码完成。failed 非空表示失败（原因）。
+    ///
+    /// @param windowWidth/windowLevel DICOM 自带窗宽窗位（0 = 文件没带）。
     void rawReady(qint64 imageId, const dr::ImageData& image,
                   const dr::PixelSpacing& spacing, const QVariantMap& tags,
-                  const QString& failed);
+                  int windowWidth, int windowLevel, const QString& failed);
 
     /// 原图彻底不可用（连预览都读不出来）。
     void loadFailed(qint64 imageId, const QString& reason);

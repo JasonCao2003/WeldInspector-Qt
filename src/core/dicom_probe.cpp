@@ -55,9 +55,7 @@ QByteArray shortValue(quint16 value) {
     return out;
 }
 
-}  // namespace
-
-QByteArray buildProbeDicom() {
+QByteArray buildProbeDicomImpl(bool withSpacingAndWindowLevel) {
     QByteArray pixels;
     for (int i = 0; i < 64; ++i) pixels.append(char(i * 4));
 
@@ -96,10 +94,18 @@ QByteArray buildProbeDicom() {
     appendElement(dataSet, 0x0028, 0x0004, "CS", "MONOCHROME2");
     appendElement(dataSet, 0x0028, 0x0010, "US", shortValue(8)); // Rows
     appendElement(dataSet, 0x0028, 0x0011, "US", shortValue(8)); // Columns
+    // (0028,0030) 必须排在 (0028,0011) 之后、(0028,0100) 之前（DICOM 要求升序）。
+    if (withSpacingAndWindowLevel) {
+        appendElement(dataSet, 0x0028, 0x0030, "DS", "0.0313\\0.0313"); // PixelSpacing
+    }
     appendElement(dataSet, 0x0028, 0x0100, "US", shortValue(8)); // BitsAllocated
     appendElement(dataSet, 0x0028, 0x0101, "US", shortValue(8)); // BitsStored
     appendElement(dataSet, 0x0028, 0x0102, "US", shortValue(7)); // HighBit
     appendElement(dataSet, 0x0028, 0x0103, "US", shortValue(0)); // PixelRepresentation
+    if (withSpacingAndWindowLevel) {
+        appendElement(dataSet, 0x0028, 0x1050, "DS", "32767"); // WindowCenter（= 窗位）
+        appendElement(dataSet, 0x0028, 0x1051, "DS", "65535"); // WindowWidth
+    }
     appendElement(dataSet, 0x7FE0, 0x0010, "OW", pixels);
 
     QByteArray dcm(128, '\0'); // Preamble
@@ -108,5 +114,11 @@ QByteArray buildProbeDicom() {
     dcm.append(dataSet);
     return dcm;
 }
+
+}  // namespace
+
+QByteArray buildProbeDicom() { return buildProbeDicomImpl(false); }
+
+QByteArray buildProbeDicomWithSpacingAndWindowLevel() { return buildProbeDicomImpl(true); }
 
 }  // namespace weld

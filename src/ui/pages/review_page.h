@@ -162,7 +162,7 @@ private slots:
     void onPlaceholderReady(qint64 imageId, const QPixmap& pixmap);
     void onRawReady(qint64 imageId, const dr::ImageData& image,
                     const dr::PixelSpacing& spacing, const QVariantMap& tags,
-                    const QString& failed);
+                    int windowWidth, int windowLevel, const QString& failed);
     void onLoadFailed(qint64 imageId, const QString& reason);
 
     void onDefectsChanged();

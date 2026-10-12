@@ -294,9 +294,10 @@ private slots:
         repo_->updateImage(imageId, QVariantMap{{QStringLiteral("settings_id"), 1}});
         const QVector<QVariantMap> defects = repo_->judgeImage(imageId).defects;
         QVERIFY(!defects.isEmpty());
-        // 未标定时 mm 字段仍是 null —— 判定不该偷偷用 0
+        // 判定按**有效**像素间距算 mm：没有人工标定、也没有 DICOM 间距时用
+        // 设备缺省 0.0313（口径与复核页刻度尺一致）—— 不再是 null。
         for (const QVariantMap& defect : defects) {
-            QVERIFY(!defect.value(QStringLiteral("length_mm")).isValid());
+            QVERIFY(defect.value(QStringLiteral("length_mm")).isValid());
         }
         const QString grade = repo_->judgeImage(imageId).grade;
         QVERIFY(allGrades().contains(grade));
