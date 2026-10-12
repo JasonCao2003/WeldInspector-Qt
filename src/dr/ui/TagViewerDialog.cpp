@@ -99,7 +99,7 @@ void TagViewerDialog::rebuildTree(const QVariantMap& tags) {
         auto* item = new QTreeWidgetItem(tree_);
         item->setText(kColName, QStringLiteral("(无 Tag 数据)"));
         item->setText(kColValue,
-                      QStringLiteral("该文件不是 DICOM，或解码时未采集到白名单字段"));
+                      QStringLiteral("该文件不是 DICOM，或没有读出任何 Tag"));
         placeholder_ = item;
         return;
     }
@@ -124,7 +124,8 @@ void TagViewerDialog::rebuildTree(const QVariantMap& tags) {
                                   .arg(group)
                                   .arg(entry.value(QStringLiteral("element")).toString()));
         item->setText(kColVr, entry.value(QStringLiteral("vr")).toString());
-        item->setText(kColName, it.key());
+        const QString name = entry.value(QStringLiteral("name")).toString();
+        item->setText(kColName, name.isEmpty() ? it.key() : name);
         item->setText(kColValue, entry.value(QStringLiteral("value")).toString());
         item->setToolTip(kColValue, item->text(kColValue));
     }

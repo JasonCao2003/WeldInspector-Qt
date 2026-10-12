@@ -27,7 +27,7 @@ public:
 
     /// 载入一张影像的 Tag 表。
     ///
-    /// @param tags   RawDecoder 采集的白名单字段。
+    /// @param tags   RawDecoder 采集的**全部** DICOM 元素。
     /// @param summary 顶部摘要（文件名 / 尺寸 / 位深 / 间距）。
     void setTags(const QVariantMap& tags, const QString& summary);
 

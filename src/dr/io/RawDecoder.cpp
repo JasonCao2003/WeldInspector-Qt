@@ -29,12 +29,15 @@
 #include <gdcmByteValue.h>
 #include <gdcmDataElement.h>
 #include <gdcmDataSet.h>
+#include <gdcmDicts.h>
 #include <gdcmFile.h>
+#include <gdcmGlobal.h>
 #include <gdcmImage.h>
 #include <gdcmImageHelper.h>
 #include <gdcmImageReader.h>
 #include <gdcmString.h>
 #include <gdcmTag.h>
+#include <gdcmVR.h>
 #include <gdcmValue.h>
 #if DR_GDCM_V3
 #include <gdcmPixelFormat.h>
@@ -169,63 +172,118 @@ std::optional<double> scalarToDouble(const void* pixel, DR_GDCM_SCALARTYPE type)
 #endif
 }
 
-/// 抽取展示用 Tag。
+/// VR 的字符串形式（"US" / "DS" / "SQ"…）。
+QString vrString(const gdcm::VR& vr) {
+    return QString::fromLatin1(gdcm::VR::GetVRString(vr));
+}
+
+/// 把元素的原始字节按 **VR** 解码成可读文本。
+///
+/// ⚠️ 必须按 VR 解。早先一律把 ByteValue 当 Latin-1 文本读，于是
+///    (0028,0010) Rows=2492 这种 US 被显示成两个控制字符 —— 界面上就是
+///    「¼」这类乱码。数字型 VR 要按元素宽度取值，二进制大块只报长度。
+QString formatElementValue(const gdcm::DataElement& element, const QString& vr) {
+    const gdcm::ByteValue* bytes = element.GetByteValue();
+    if (bytes == nullptr || bytes->GetLength() == 0) return {};
+    const char* raw = bytes->GetPointer();
+    const int length = int(bytes->GetLength());
+
+    const auto le16 = [raw](int off) {
+        return quint16(quint8(raw[off])) | (quint16(quint8(raw[off + 1])) << 8);
+    };
+    const auto le32 = [raw](int off) {
+        return quint32(quint8(raw[off])) | (quint32(quint8(raw[off + 1])) << 8) |
+               (quint32(quint8(raw[off + 2])) << 16) | (quint32(quint8(raw[off + 3])) << 24);
+    };
+    // 定长标量：按元素宽度逐个解，多值用 " / " 连接（与文本多值同款）。
+    const auto scalars = [length](int width, const auto& one) {
+        QStringList parts;
+        for (int off = 0; off + width <= length; off += width) parts << one(off);
+        return parts.join(QStringLiteral(" / "));
+    };
+
+    if (vr == QStringLiteral("US"))
+        return scalars(2, [&](int o) { return QString::number(le16(o)); });
+    if (vr == QStringLiteral("SS"))
+        return scalars(2, [&](int o) { return QString::number(qint16(le16(o))); });
+    if (vr == QStringLiteral("UL"))
+        return scalars(4, [&](int o) { return QString::number(le32(o)); });
+    if (vr == QStringLiteral("SL"))
+        return scalars(4, [&](int o) { return QString::number(qint32(le32(o))); });
+    if (vr == QStringLiteral("AT")) {
+        return scalars(4, [&](int o) {
+            return QStringLiteral("(%1,%2)")
+                .arg(le16(o), 4, 16, QLatin1Char('0'))
+                .arg(le16(o + 2), 4, 16, QLatin1Char('0'));
+        });
+    }
+    if (vr == QStringLiteral("FL")) {
+        return scalars(4, [&](int o) {
+            float f = 0.0f;
+            const quint32 bits = le32(o);
+            std::memcpy(&f, &bits, 4);
+            return QString::number(double(f));
+        });
+    }
+    if (vr == QStringLiteral("FD")) {
+        return scalars(8, [&](int o) {
+            quint64 bits = 0;
+            for (int i = 7; i >= 0; --i) bits = (bits << 8) | quint8(raw[o + i]);
+            double d = 0.0;
+            std::memcpy(&d, &bits, 8);
+            return QString::number(d);
+        });
+    }
+
+    // 二进制大块：只报长度，别把几十 MB 的 PixelData 塞进表格。
+    if (vr == QStringLiteral("OB") || vr == QStringLiteral("OW") || vr == QStringLiteral("OF") ||
+        vr == QStringLiteral("OD") || vr == QStringLiteral("UN")) {
+        if (length > 64)
+            return QStringLiteral("length %1 for VR %2 too long to show").arg(length).arg(vr);
+        return QString::fromLatin1(QByteArray(raw, length).toHex(' '));
+    }
+    if (vr == QStringLiteral("SQ")) return QStringLiteral("(序列，%1 字节)").arg(length);
+
+    // 其余按文本（LO / SH / PN / CS / DA / TM / IS / DS / UI / AE / AS / UT / ST…）。
+    return normalizeDicomText(QByteArray(raw, length));
+}
+
+/// 抽取**全部** DICOM 元素供 TagViewerDialog 展示。
+///
+/// ⚠️ 早先这里是一份 24 个 Tag 的白名单（只收评片“真正会看”的字段），
+///    文件里的其它字段（StudyInstanceUID、底片编号、私有 Tag…）一律不显示，
+///    用户会以为文件里没有。改成遍历整个 dataset：名称查 GDCM 公共字典，
+///    值按 VR 解码。
 QVariantMap collectTags(const gdcm::DataSet& dataset) {
-    /// 白名单 + 各自的 VR。
-    ///
-    /// ⚠️ VR 直接**写死**，不从 GDCM 反查：3.2 已经没有
-    ///    `Tag::GetKeyword()` / `DataElement::GetVRFromKeyword()`，
-    ///    而这几十个标准 Tag 的 VR 是恒定的（DICOM PS3.6 定义），
-    ///    写死反而跨版本稳定。
-    struct Wanted {
-        const char* name;
-        gdcm::Tag tag;
-        const char* vr;
-    };
-    // ⚠️ 只收评片/判读真正会看的字段。全量塞进 TagViewerDialog 反而要滚动
-    //    几百行才能找到 (0028,0030)。
-    // 只收评片/判读真正会看的字段。全量塞进 TagViewerDialog 反而要滚动
-    // 几百行才能找到 (0028,0030)。
-    const QVector<Wanted> wanted = {
-        {"PatientID", gdcm::Tag(0x0010, 0x0020), "LO"},
-        {"PatientName", gdcm::Tag(0x0010, 0x0010), "PN"},
-        {"StudyDate", gdcm::Tag(0x0008, 0x0020), "DA"},
-        {"StudyDescription", gdcm::Tag(0x0008, 0x1030), "LO"},
-        {"Modality", gdcm::Tag(0x0008, 0x0060), "CS"},
-        {"Manufacturer", gdcm::Tag(0x0008, 0x0070), "LO"},
-        {"ManufacturerModelName", gdcm::Tag(0x0008, 0x1090), "LO"},
-        {"KVP", gdcm::Tag(0x0018, 0x0060), "DS"},
-        {"TubeCurrent", gdcm::Tag(0x0018, 0x1151), "IS"},
-        {"ExposureTime", gdcm::Tag(0x0018, 0x1150), "IS"},
-        {"DistanceSourceToDetector", gdcm::Tag(0x0018, 0x1111), "DS"},
-        {"PixelSpacing", gdcm::Tag(0x0028, 0x0030), "DS"},
-        {"ImagerPixelSpacing", gdcm::Tag(0x0018, 0x1164), "DS"},
-        {"SliceThickness", gdcm::Tag(0x0018, 0x0050), "DS"},
-        {"WindowCenter", gdcm::Tag(0x0028, 0x1050), "DS"},
-        {"WindowWidth", gdcm::Tag(0x0028, 0x1051), "DS"},
-        {"Rows", gdcm::Tag(0x0028, 0x0010), "US"},
-        {"Columns", gdcm::Tag(0x0028, 0x0011), "US"},
-        {"BitsAllocated", gdcm::Tag(0x0028, 0x0100), "US"},
-        {"PixelRepresentation", gdcm::Tag(0x0028, 0x0103), "US"},
-        {"PhotometricInterpretation", gdcm::Tag(0x0028, 0x0004), "CS"},
-        {"NumberOfFrames", gdcm::Tag(0x0028, 0x0008), "IS"},
-        {"RescaleSlope", gdcm::Tag(0x0028, 0x1053), "DS"},
-        {"RescaleIntercept", gdcm::Tag(0x0028, 0x1052), "DS"},
-    };
-
     QVariantMap tags;
-    for (const Wanted& item : wanted) {
-        const QString value = tagString(dataset, item.tag);
-        if (value.isEmpty()) continue;
+    const gdcm::Dict& dict = gdcm::Global::GetInstance().GetDicts().GetPublicDict();
 
-        // 带进 (Group,Element) 与 VR —— TagViewerDialog 要按 Group 分组树，
-        // 而「值是什么类型」决定了用户该不该照抄（DS 是数字串，UI 是文本）。
+    for (gdcm::DataSet::ConstIterator it = dataset.Begin(); it != dataset.End(); ++it) {
+        const gdcm::DataElement& element = *it;
+        const gdcm::Tag tag = element.GetTag();
+
+        const gdcm::VR& vrRef = element.GetVR();
+        // 隐式 VR 文件里双 VR（如 US|SS）没法给单值，按 UN 处理。
+        const QString vr = vrRef.IsDual() ? QStringLiteral("UN") : vrString(vrRef);
+
+        const char* keyword = dict.GetKeywordFromTag(tag);
+        const QString name = (keyword != nullptr && *keyword != '\0')
+                                 ? QString::fromLatin1(keyword)
+                                 : QStringLiteral("Unknown");
+
+        const QString group = QStringLiteral("%1").arg(tag.GetGroup(), 4, 16, QLatin1Char('0'));
+        const QString number = QStringLiteral("%1").arg(tag.GetElement(), 4, 16, QLatin1Char('0'));
+
         QVariantMap entry;
-        entry.insert(QStringLiteral("value"), value);
-        entry.insert(QStringLiteral("group"), QStringLiteral("%1").arg(item.tag.GetGroup(), 4, 16, QLatin1Char('0')));
-        entry.insert(QStringLiteral("element"), QStringLiteral("%1").arg(item.tag.GetElement(), 4, 16, QLatin1Char('0')));
-        entry.insert(QStringLiteral("vr"), QString::fromLatin1(item.vr));
-        tags.insert(QString::fromLatin1(item.name), entry);
+        // 名称单独放一个字段：私有 Tag 没有 keyword，用 map 的 key 当名字会撞。
+        entry.insert(QStringLiteral("name"), name);
+        entry.insert(QStringLiteral("value"), formatElementValue(element, vr));
+        entry.insert(QStringLiteral("group"), group);
+        entry.insert(QStringLiteral("element"), number);
+        entry.insert(QStringLiteral("vr"), vr);
+
+        // key 用 (Group,Element)：唯一，且字典序 = Tag 序。
+        tags.insert(QStringLiteral("%1,%2").arg(group, number), entry);
     }
     return tags;
 }

@@ -280,6 +280,27 @@ void DrGuiTest::decodeRawReadsDicomSpacingAndWindowLevel() {
     QVERIFY(raw.windowLevel.has_value());
     QCOMPARE(int(std::lround(*raw.windowWidth)), 65535);
     QCOMPARE(int(std::lround(*raw.windowLevel)), 32767);
+
+    // Tag 查看器的数据源 = **全部**元素（不再是 24 个白名单），且数字型 VR
+    // 按数值解 —— (0028,0010) Rows 是 US，早先被当文本读会显示成乱码。
+    QVERIFY2(raw.tags.size() >= 10,
+             qPrintable(QStringLiteral("只采集到 %1 个 Tag").arg(raw.tags.size())));
+    const auto byName = [&raw](const QString& name) {
+        for (auto it = raw.tags.constBegin(); it != raw.tags.constEnd(); ++it) {
+            const QVariantMap entry = it.value().toMap();
+            if (entry.value(QStringLiteral("name")).toString() == name) return entry;
+        }
+        return QVariantMap{};
+    };
+    const QVariantMap rows = byName(QStringLiteral("Rows"));
+    QVERIFY2(!rows.isEmpty(), "没采集到 (0028,0010) Rows");
+    QCOMPARE(rows.value(QStringLiteral("vr")).toString(), QStringLiteral("US"));
+    QCOMPARE(rows.value(QStringLiteral("value")).toString(), QStringLiteral("8"));
+
+    const QVariantMap spacingTag = byName(QStringLiteral("PixelSpacing"));
+    QVERIFY(!spacingTag.isEmpty());
+    QCOMPARE(spacingTag.value(QStringLiteral("value")).toString(),
+             QStringLiteral("0.0313 / 0.0313"));
 #else
     QSKIP("当前构建未启用 GDCM");
 #endif
