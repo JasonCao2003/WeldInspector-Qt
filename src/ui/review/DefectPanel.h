@@ -31,7 +31,6 @@
 
 class QCheckBox;
 class QComboBox;
-class QEvent;
 class QLabel;
 class QPushButton;
 class QSlider;
@@ -140,10 +139,6 @@ public:
                                       bool flipHorizontal, bool flipVertical) const;
 
     void setSourceSize(int width, int height);
-
-protected:
-    /// 缺陷表视口尺寸变化时重算列宽（内容自适应 + 填满）。
-    bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
     void selectionChanged(int index);

@@ -34,7 +34,6 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
-class QEvent;
 class QLabel;
 class QListWidget;
 class QProgressBar;
@@ -122,11 +121,6 @@ public:
 
     /// 设置默认置信度阈值（来自 app_setting）。导入对话框与检测都用它。
     void setDefaultThreshold(double value);
-
-protected:
-    /// 监听右侧缺陷表 viewport 的 Resize / Show，重跑自适应列宽 ——
-    /// 让列宽随侧栏宽度「内容为主 + 填满剩余」地调整，避免文字被截断。
-    bool eventFilter(QObject* watched, QEvent* event) override;
 
 public slots:
     /// 打开导入对话框并在确认后导入。

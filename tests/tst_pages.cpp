@@ -75,6 +75,7 @@ private slots:
     void settingsShortcutTableIsPopulated();
     void settingsSubmoduleButtonsSwitch();
     void settingsTableColumnsAreAdaptive();
+    void defectTablesFillTheirViewport();
     void historyMultiSelectAndBatchDelete();
     void historyPaginationSplitsPages();
     void settingsMovedToMenuBar();
@@ -277,6 +278,52 @@ void PagesTest::settingsTableColumnsAreAdaptive() {
         }
     }
     QVERIFY2(checkedTables >= 4, "设置页里应至少有四张表格（模型 / 类别 / 判据 / 快捷键）");
+}
+
+void PagesTest::defectTablesFillTheirViewport() {
+    WindowFixture fixture;
+    QVERIFY(QTest::qWaitForWindowExposed(fixture.window.get(), 2000));
+
+    // 当前可见页面上的缺陷表：表头第一列是「类别」、共 5 列。
+    const auto visibleDefectTable = [&]() -> QTableWidget* {
+        for (QTableWidget* table : fixture.window->findChildren<QTableWidget*>()) {
+            if (!table->isVisible() || table->columnCount() != 5) continue;
+            const QTableWidgetItem* first = table->horizontalHeaderItem(0);
+            if (first != nullptr && first->text() == QStringLiteral("类别")) return table;
+        }
+        return nullptr;
+    };
+
+    const auto checkFills = [&](const QString& pageName) {
+        QTableWidget* table = visibleDefectTable();
+        QVERIFY2(table != nullptr, qPrintable(QStringLiteral("%1：找不到缺陷表").arg(pageName)));
+        // 交给 QHeaderView：各列按内容定宽、最后一列铺满。
+        for (int c = 0; c < table->columnCount(); ++c) {
+            QCOMPARE(table->horizontalHeader()->sectionResizeMode(c),
+                     QHeaderView::ResizeToContents);
+        }
+        QVERIFY(table->horizontalHeader()->stretchLastSection());
+        // ⚠️ 空表（0 缺陷）也必须把表头铺满视口 —— 早先只在有行时算列宽，
+        //    空列表就停在默认宽度、右侧留一条空白。
+        const int viewport = table->viewport()->width();
+        QVERIFY2(viewport > 0, "缺陷表视口宽度为 0");
+        int sum = 0;
+        for (int c = 0; c < table->columnCount(); ++c) sum += table->columnWidth(c);
+        QVERIFY2(std::abs(sum - viewport) <= 8,
+                 qPrintable(QStringLiteral("%1：缺陷表列宽合计 %2 未铺满视口 %3")
+                                .arg(pageName)
+                                .arg(sum)
+                                .arg(viewport)));
+    };
+
+    fixture.window->gotoPage(kPageDetection);
+    QTest::qWait(50);
+    checkFills(QStringLiteral("智能评片"));
+    QVERIFY(fixture.window->grab().save(QStringLiteral("detection_page.png")));
+
+    fixture.window->gotoPage(kPageReview);
+    QTest::qWait(50);
+    checkFills(QStringLiteral("人工复核"));
 }
 
 void PagesTest::historyMultiSelectAndBatchDelete() {

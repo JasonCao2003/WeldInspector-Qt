@@ -8,7 +8,6 @@
 #include <QDialogButtonBox>
 #include <QDirIterator>
 #include <QDoubleSpinBox>
-#include <QEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -32,7 +31,6 @@
 #include "db/repository.h"
 #include "ui/infer_palette.h"
 #include "ui/main_window.h"
-#include "ui/table_utils.h"
 
 namespace weld {
 namespace {
@@ -374,9 +372,8 @@ void DetectionPage::buildUi() {
 
 QWidget* DetectionPage::buildDefectPanel() {
     auto* panel = new QWidget(this);
-    // 侧栏只给**最小**宽度，不再写死 360px：表格与列宽随栏宽自适应
-    // （fitColumnsToContent + viewport 的 Resize 事件过滤器），用户也能拖
-    // 分隔条把栏拉宽以免文字被截断。
+    // 侧栏只给**最小**宽度，不写死 360px：表格列宽按内容自适应、最后一列
+    // 铺满（QHeaderView），用户拖分隔条把栏拉宽时列宽会跟着重算。
     panel->setMinimumWidth(360);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(8, 8, 8, 8);
@@ -401,12 +398,17 @@ QWidget* DetectionPage::buildDefectPanel() {
     // 缺陷字段是判据结果，不该能在表格里就地改 —— 改要走「人工复核」页，
     // 那里有完整的变更留痕。
     tableDefects_->setEditTriggers(QAbstractItemView::EditTrigger::NoEditTriggers);
-    // 横向滚动条一出现就说明列宽算错了：列宽按内容 + 填满视口分配（见
-    // refreshDefects 与 eventFilter），不需要横向滚。
+    // 横向滚动条一出现就说明列宽算错了：各列按内容定宽 + 最后一列铺满，
+    // 不需要横向滚。
     tableDefects_->setHorizontalScrollBarPolicy(Qt::ScrollBarPolicy::ScrollBarAlwaysOff);
     tableDefects_->setVerticalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
-    // 栏宽变化时重算列宽，避免列宽停在旧尺寸把文字截断。
-    tableDefects_->viewport()->installEventFilter(this);
+    // 列宽自适应 + 填满：交给 QHeaderView 自己管 —— 内容或视口宽度一变它就
+    // 重算，空表（0 个缺陷）时也把表头铺满，不用再手工监听 viewport 的 resize。
+    {
+        QHeaderView* header = tableDefects_->horizontalHeader();
+        header->setSectionResizeMode(QHeaderView::ResizeToContents);
+        header->setStretchLastSection(true);
+    }
     layout->addWidget(tableDefects_, 1);
     connect(tableDefects_, &QTableWidget::cellClicked, this, &DetectionPage::onDefectCellClicked);
 
@@ -428,16 +430,6 @@ QWidget* DetectionPage::buildDefectPanel() {
     connect(btnReview_, &QPushButton::clicked, this, &DetectionPage::gotoReview);
 
     return panel;
-}
-
-bool DetectionPage::eventFilter(QObject* watched, QEvent* event) {
-    // 侧栏宽度变化（拖分隔条 / 窗口缩放）时重算缺陷表列宽，让列始终
-    //「内容为主 + 填满视口」，不至于停在旧宽度把文字截断。
-    if (tableDefects_ != nullptr && watched == tableDefects_->viewport() &&
-        (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
-        fitColumnsToContent(tableDefects_, 52, 16);
-    }
-    return QWidget::eventFilter(watched, event);
 }
 
 void DetectionPage::reloadSettingsIntoForm() {
@@ -1003,10 +995,6 @@ void DetectionPage::refreshDefects(qint64 imageId) {
 
         overlays.append(overlayFor(defect));
     }
-
-    // ⚠️ 必须在**填完单元格之后**算列宽：fitColumnsToContent 是按表头 /
-    //    单元格文字 / 单元格控件的内容定基准的，空表时只有表头宽度可用。
-    fitColumnsToContent(tableDefects_, 52, 16);
 
     lblDefectCount_->setText(QStringLiteral("%1 个").arg(defects_.size()));
     imageView_->setOverlays(overlays);

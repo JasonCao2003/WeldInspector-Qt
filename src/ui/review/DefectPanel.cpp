@@ -7,7 +7,6 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDialog>
-#include <QEvent>
 #include <QFont>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -35,7 +34,6 @@
 #include "ui/infer_palette.h"
 #include "ui/review/DefectEditDialog.h"
 #include "ui/review/DefectFields.h"
-#include "ui/table_utils.h"
 
 namespace weld {
 namespace {
@@ -115,15 +113,6 @@ DefectPanel::~DefectPanel() {
     if (undo_ != nullptr) undo_->disconnect(this);
 }
 
-bool DefectPanel::eventFilter(QObject* watched, QEvent* event) {
-    // 视口尺寸变了（栏宽变化 / 首次显示）→ 重算列宽，始终内容自适应并填满。
-    if (watched == (table_ != nullptr ? table_->viewport() : nullptr) && table_ != nullptr &&
-        (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
-        fitColumnsToContent(table_, 56, 16);
-    }
-    return QWidget::eventFilter(watched, event);
-}
-
 void DefectPanel::buildUi() {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(6, 6, 6, 6);
@@ -166,9 +155,14 @@ void DefectPanel::buildUi() {
     table_->setWordWrap(false);
     connect(table_, &QTableWidget::cellClicked, this, &DefectPanel::onRowClicked);
     connect(table_, &QTableWidget::cellDoubleClicked, this, &DefectPanel::onRowDoubleClicked);
-    // ⚠️ 列宽随视口自适应（内容 + 填满）。栏宽/窗口变化时重算，否则列宽会
-    //    停在旧尺寸，右侧留一条空白、或把文字截断。见 eventFilter。
-    table_->viewport()->installEventFilter(this);
+    // 列宽自适应 + 填满：各列按内容（表头 / 单元格文字）定宽，最后一列吸收
+    // 剩余宽度。交给 QHeaderView 自己管 —— 内容或视口宽度一变它就重算，
+    // 空表（0 行）时也照样把表头铺满，不会右侧留一条空白。
+    {
+        QHeaderView* header = table_->horizontalHeader();
+        header->setSectionResizeMode(QHeaderView::ResizeToContents);
+        header->setStretchLastSection(true);
+    }
     defectsLayout->addWidget(table_);
 
     root->addWidget(groupDefects, 1);
@@ -392,10 +386,6 @@ void DefectPanel::refreshTable() {
         }
         setCell(row, 4, sourceLabel(source), sourceColor);
     }
-
-    // ⚠️ 必须在**填完单元格之后**算列宽：fitColumnsToContent 是按内容
-    //    （表头 + 各单元格文字）自适应，再按比例把富余摊平填满视口。
-    if (!rows_.isEmpty()) fitColumnsToContent(table_, 56, 16);
 
     if (selected_ >= 0) {
         const int selectedRow = rows_.indexOf(selected_);
