@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <string>
 
 namespace weld {
 namespace {
@@ -49,6 +50,18 @@ QStringList loadClassNames(const QString& onnxPath) {
 double roundTo(double value, int digits) {
     const double factor = std::pow(10.0, digits);
     return std::round(value * factor) / factor;
+}
+
+/// Ort::Session 的模型路径参数类型是 ORTCHAR_T：Windows 上是 wchar_t、
+/// POSIX 上是 char。必须按平台给出对应的原生字符串 —— 直接传
+/// `toUtf8().constData()` 在 Linux 上成立（char），在 Windows 上会因
+/// `const char*` 无法转成 `const wchar_t*` 报 C2665，编不过。
+std::basic_string<ORTCHAR_T> toOrtPath(const QString& path) {
+#ifdef _WIN32
+    return path.toStdWString();
+#else
+    return path.toUtf8().toStdString();
+#endif
 }
 
 }  // namespace
@@ -187,7 +200,7 @@ QStringList createSession(const QString& onnxPath, int intraOpThreads) {
     if (intraOpThreads > 0) options.SetIntraOpNumThreads(intraOpThreads);
 
     // 只为验证能否加载；真正的 session 在 OnnxDetector 里建。
-    Ort::Session session(env, onnxPath.toUtf8().constData(), options);
+    Ort::Session session(env, toOrtPath(onnxPath).c_str(), options);
     return providers.names;
 }
 
@@ -201,7 +214,7 @@ OnnxDetector::OnnxDetector(const QString& onnxPath)
 
     impl_->providers = providers.names;
     impl_->session =
-        std::make_unique<Ort::Session>(*impl_->env, onnxPath_.toUtf8().constData(), options);
+        std::make_unique<Ort::Session>(*impl_->env, toOrtPath(onnxPath_).c_str(), options);
 }
 
 OnnxDetector::OnnxDetector(const QString& onnxPath, const QStringList& classNames)
@@ -215,7 +228,7 @@ OnnxDetector::OnnxDetector(const QString& onnxPath, const QStringList& className
     const ProviderSet providers = buildProviderSet();
     impl_->providers = providers.names;
     impl_->session =
-        std::make_unique<Ort::Session>(*impl_->env, onnxPath_.toUtf8().constData(), options);
+        std::make_unique<Ort::Session>(*impl_->env, toOrtPath(onnxPath_).c_str(), options);
 }
 
 OnnxDetector::~OnnxDetector() = default;

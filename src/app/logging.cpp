@@ -418,7 +418,18 @@ QVector<LogFileInfo> listLogFiles(const QString& logDir) {
         entry.category = category;
         // 名字里出现第二个 '.' 就是轮转备份（app.log.2026-09-29）。
         entry.archived = info.fileName().count(QLatin1Char('.')) > 1;
-        entry.size = info.size();
+        // ⚠️ Windows：文件仍被 Logger 的写句柄打开时，按路径查到的目录项大小
+        //    可能是过期的（明明写进去了，QFileInfo 却报 0 字节）。打开一个读
+        //    句柄再问 QFile::size()，拿的是文件句柄的真实长度 —— 跨平台都准。
+        qint64 size = info.size();
+        if (size == 0) {
+            QFile probe(entry.path);
+            if (probe.open(QIODevice::ReadOnly)) {
+                size = probe.size();
+                probe.close();
+            }
+        }
+        entry.size = size;
         entry.modified =
             info.lastModified().toString(QLatin1String(kDateFormat));
         items.append(entry);

@@ -8,9 +8,22 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <iconv.h>
 #include <optional>
 #include <vector>
+
+#if defined(_WIN32)
+// Windows 没有 iconv。字符集转换改用 Win32 代码页 API（见 transcodeToUtf8）。
+// NOMINMAX：免得 windows.h 的 min/max 宏破坏下面的 <algorithm> 用法。
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#else
+#  include <iconv.h>
+#endif
 
 #include "app/logging.h"
 #include "core/decode.h"  // sniffFormat —— 魔数识别，DR 侧复用同一套判定
@@ -150,9 +163,50 @@ QByteArray iconvCharsetFor(const QString& dicomCharset) {
     return name.toLatin1();
 }
 
+#if defined(_WIN32)
+/// iconv 风格的名字 → Windows 代码页。认不出就用系统 ANSI 代码页兜底。
+UINT windowsCodePageFor(const QByteArray& iconvName) {
+    const QByteArray n = iconvName.toUpper();
+    if (n == "UTF-8" || n == "UTF8") return 65001;  // CP_UTF8
+    if (n == "UTF-16" || n == "UTF-16LE") return 1200;
+    if (n == "UTF-16BE") return 1201;
+    if (n == "GB18030") return 54936;
+    if (n == "GBK" || n == "GB2312" || n == "CP936") return 936;
+    if (n == "SHIFT_JIS" || n == "SHIFT-JIS" || n == "SJIS") return 932;
+    if (n == "TIS-620" || n == "TIS620") return 874;
+    if (n == "ISO-8859-1" || n == "LATIN1") return 28591;
+    if (n == "ISO-8859-2") return 28592;
+    if (n == "ISO-8859-3") return 28593;
+    if (n == "ISO-8859-4") return 28594;
+    if (n == "ISO-8859-5") return 28595;
+    if (n == "ISO-8859-6") return 28596;
+    if (n == "ISO-8859-7") return 28597;
+    if (n == "ISO-8859-8") return 28598;
+    if (n == "ISO-8859-9") return 28599;
+    return CP_ACP;
+}
+#endif
+
 /// 把 DICOM 原始字节从 fromCharset 转成 UTF-8。失败时原样返回。
 QByteArray transcodeToUtf8(const QByteArray& raw, const QByteArray& fromCharset) {
     if (raw.isEmpty()) return raw;
+
+#if defined(_WIN32)
+    // Windows：先按源代码页转宽字符，再由宽字符转 UTF-8。
+    const UINT cp = windowsCodePageFor(fromCharset);
+    const int inLen = int(raw.size());
+    const int wideLen = MultiByteToWideChar(cp, 0, raw.constData(), inLen, nullptr, 0);
+    if (wideLen <= 0) return raw;
+    std::vector<wchar_t> wideBuf(static_cast<size_t>(wideLen));
+    MultiByteToWideChar(cp, 0, raw.constData(), inLen, wideBuf.data(), wideLen);
+    const int utf8Len =
+        WideCharToMultiByte(CP_UTF8, 0, wideBuf.data(), wideLen, nullptr, 0, nullptr, nullptr);
+    if (utf8Len <= 0) return raw;
+    QByteArray out;
+    out.resize(utf8Len);
+    WideCharToMultiByte(CP_UTF8, 0, wideBuf.data(), wideLen, out.data(), utf8Len, nullptr, nullptr);
+    return out;
+#else
     iconv_t cd = ::iconv_open("UTF-8", fromCharset.constData());
     if (cd == (iconv_t)-1) return raw;
 
@@ -166,6 +220,7 @@ QByteArray transcodeToUtf8(const QByteArray& raw, const QByteArray& fromCharset)
     ::iconv_close(cd);
     if (rc == size_t(-1) && outLeft == out.size()) return raw;  // 整段失败
     return QByteArray(out.data(), int(out.size() - outLeft));
+#endif
 }
 
 /// (0008,0005) SpecificCharacterSet。

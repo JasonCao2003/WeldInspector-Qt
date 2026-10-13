@@ -12,6 +12,10 @@
 #include <mach-o/dyld.h>
 #endif
 
+#if defined(Q_OS_WIN)
+#include <windows.h>
+#endif
+
 namespace weld {
 namespace {
 
@@ -70,6 +74,23 @@ QString executableDirFallback() {
     uint32_t size = sizeof(buffer);
     if (_NSGetExecutablePath(buffer, &size) == 0 && buffer[0] != '\0') {
         return QFileInfo(QString::fromLocal8Bit(buffer)).absolutePath();
+    }
+#elif defined(Q_OS_WIN)
+    // Windows 没有 /proc，也没有 _NSGetExecutablePath。用 GetModuleFileNameW：
+    // 它返回**真实**可执行文件路径，且不依赖 QCoreApplication。
+    //
+    // ⚠️ 这里的 Windows 分支是必需的：以前没有，于是直接落到下面的
+    //    QCoreApplication::applicationFilePath() 兜底 —— 在无实例时它会
+    //    打印 "Please instantiate the QApplication object first" 并返回空串，
+    //    同时把库搜索路径初始化成空。--selftest 会据此按空路径找平台插件，
+    //    得到 "Could not find the Qt platform plugin \"offscreen\" in \"\""，
+    //    随后 qFatal → abort（退出码 0xC0000409 / -1073740791）。
+    wchar_t path[MAX_PATH * 4] = {0};
+    const DWORD capacity = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
+    const DWORD length = GetModuleFileNameW(nullptr, path, capacity);
+    if (length > 0 && length < capacity) {
+        return QFileInfo(QString::fromWCharArray(path, static_cast<int>(length)))
+            .absolutePath();
     }
 #endif
     // 兜底：applicationFilePath() 在无 QCoreApplication 时返回空串，

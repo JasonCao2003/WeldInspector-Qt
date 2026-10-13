@@ -603,7 +603,19 @@ void Repository::deleteRule(qint64 ruleId) {
 // ======================================================================
 
 qint64 Repository::createImage(const NewImage& params) {
-    const QString imageNo = QStringLiteral("IMG") + datetimeNowCompact();
+    // ⚠️ image_no = "IMG" + 时间戳（精度只到 10ms）。批量导入 / 连续建记录如果
+    //    落在同一个 10ms 里就会撞 UNIQUE(image_no) —— 撞了给序号后缀顺延，
+    //    直到不冲突为止。
+    QString imageNo = QStringLiteral("IMG") + datetimeNowCompact();
+    int suffix = 1;
+    while (!db_
+                .queryOne(QStringLiteral("SELECT 1 FROM image_record WHERE image_no = ?"),
+                          {imageNo})
+                .isEmpty()) {
+        ++suffix;
+        imageNo =
+            QStringLiteral("IMG") + datetimeNowCompact() + QStringLiteral("-%1").arg(suffix);
+    }
     return insertOrThrow(QStringLiteral(
                              "INSERT INTO image_record(image_no, file_name, file_path, "
                              "file_format, file_size, width, height, image_type, source_type, "

@@ -11,6 +11,10 @@ namespace {
 /// 刻度选择的目标区间（视图像素）。
 constexpr double kMaxTickPixels = 160.0;
 
+/// 圆周率。不用 <cmath> 的 M_PI：MSVC 默认不定义它（除非先定义
+/// _USE_MATH_DEFINES），自备常量跨平台更省心。
+constexpr double kPi = 3.14159265358979323846;
+
 }  // namespace
 
 double lengthPx(const QPointF& from, const QPointF& to) {
@@ -51,7 +55,7 @@ double circleAreaMm2(double radiusPx, const PixelSpacing& spacing, bool* outVali
     if (outValid != nullptr) *outValid = true;
     // 非等比间距下圆会变成椭圆，物理面积用几何平均半径：
     // r² * sx * sy —— 这正是 π*(r·sx)*(r·sy)。
-    return M_PI * radiusPx * radiusPx * spacing.xMillimeters() * spacing.yMillimeters();
+    return kPi * radiusPx * radiusPx * spacing.xMillimeters() * spacing.yMillimeters();
 }
 
 QRectF normalized(const QPointF& anchor, const QPointF& corner) {

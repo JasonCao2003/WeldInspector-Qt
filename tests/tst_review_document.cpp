@@ -456,11 +456,21 @@ void ReviewDocumentTest::brokenJsonIsRejectedWithPosition() {
 
 void ReviewDocumentTest::writeToBadDirectoryFailsWithoutFile() {
     const ReviewDocument document = makeFullDocument();
-    // 路径里塞一个非法字符：Linux 上唯一的非法字符是 '/' 之外的空串，
-    // 所以用一个**不存在且无法创建**的位置 —— /proc 下不可写。
-    const QString path = QStringLiteral("/proc/weldinspector_cannot_write/out.json");
+    // 造一个**跨平台**都不可写的目标：让父路径指向一个**文件**，
+    // 于是 mkpath 必定失败。
+    //   原先写死 /proc/...（Linux 上不可写），但 Windows 上它被解释成
+    //   当前盘的 \proc\...，反而建得出来 —— 测试因此在 Windows 上假失败。
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString blocker = dir.filePath(QStringLiteral("blocker"));
+    {
+        QFile file(blocker);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x");
+    }
+    const QString path = blocker + QStringLiteral("/out.json");
     const QString result = writeReviewDocument(document, path);
-    QVERIFY2(result.isEmpty(), "不可写的位置竟然返回了成功");
+    QVERIFY2(result.isEmpty(), "不可写的父路径竟然返回了成功");
     QVERIFY2(!QFileInfo::exists(path), "失败时不该留下文件");
 
     // 空路径同样拒绝。
