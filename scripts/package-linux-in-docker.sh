@@ -33,8 +33,8 @@ mkdir -p "${OUT}"
 # ---------------------------------------------------------------------------
 # 配置
 # ---------------------------------------------------------------------------
-# CMAKE_INSTALL_LIBDIR=lib：Ubuntu 在 /usr 前缀下默认用 lib/x86_64-linux-gnu，
-# 绿色包里带多架构子目录很别扭，统一成 lib/。
+# CMAKE_INSTALL_LIBDIR=lib：发行版在 /usr 前缀下默认用 lib/x86_64-linux-gnu
+# 或 lib64，绿色包里带架构子目录很别扭，统一成 lib/。
 info "配置"
 cmake -S "${SRC}" -B "${BUILD}" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -86,6 +86,17 @@ green "产物："
 ls -lh "${OUT}"
 
 # ---------------------------------------------------------------------------
+# 基线闸门：核对随包**每个 ELF** 的 glibc / libstdc++ 需求。
+#
+# 为什么要有这一步：目标里最老的一档是 CentOS 8 / UOS 20 / Deepin 20
+# （glibc 2.28 + libstdc++ GLIBCXX_3.4.25）。运行时自检只能验 glibc 一侧，
+# 而 libstdc++ 一侧（比如发行版 libgdcm 用 GCC 9 编出来的 GLIBCXX_3.4.26）
+# 只有离线扫符号才看得出。超线就在打包阶段直接失败，别等用户在现场踩。
+# ---------------------------------------------------------------------------
+info "基线核查（CentOS 8 / glibc 2.28）"
+bash "${SRC}/scripts/check-glibc-baseline.sh" "${OUT}"/WeldInspector-*-linux-*.tar.gz
+
+# ---------------------------------------------------------------------------
 # 冒烟验证：解压后跑自检。
 # 启动脚本把 LD_LIBRARY_PATH 指向包内 lib/，所以这里用的是**随包运行库**，
 # 能证明依赖收集没漏（少了哪个 .so 会在这一步直接报出来）。
@@ -93,9 +104,13 @@ ls -lh "${OUT}"
 # 那些库由目标系统提供。
 # ---------------------------------------------------------------------------
 info "解压并自检"
+# ⚠️ 不用 find：构建镜像（Rocky 8 最小镜像）里没有 findutils。
 VERIFY_DIR="$(mktemp -d)"
 tar -xzf "${OUT}"/WeldInspector-*-linux-*.tar.gz -C "${VERIFY_DIR}"
-PKG_ROOT="$(find "${VERIFY_DIR}" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+PKG_ROOT=""
+for _d in "${VERIFY_DIR}"/*/; do
+    if [[ -d "${_d}" ]]; then PKG_ROOT="${_d%/}"; break; fi
+done
 info "包根目录：${PKG_ROOT}"
 
 if [[ ! -f "${PKG_ROOT}/启动焊缝智能评片系统.sh" ]]; then
@@ -103,10 +118,28 @@ if [[ ! -f "${PKG_ROOT}/启动焊缝智能评片系统.sh" ]]; then
     exit 1
 fi
 
+# ---------------------------------------------------------------------------
+# patchelf 体积探针。
+#
+# patchelf 给每个随包 .so 写 RPATH；一旦换成有问题的版本，它会把每个 .so
+# 撑大几十倍——实测 PyPI 的 patchelf 0.19.1 wheel 在 el8 上把 33 KB 的
+# libuuid 写成 2.1 MB，整个 lib/ 全是 2 MB 的填充，而产物**表面上还能跑**。
+# 体积是唯一明显的信号，就在这里卡一道（正常 libuuid 约 30 KB）。
+# ---------------------------------------------------------------------------
+UUID_LIB="$(ls "${PKG_ROOT}"/lib/libuuid.so.1.* 2>/dev/null | head -n1 || true)"
+if [[ -n "${UUID_LIB}" ]]; then
+    UUID_SIZE="$(stat -c %s "${UUID_LIB}")"
+    if [[ "${UUID_SIZE}" -gt 300000 ]]; then
+        red "libuuid 被撑到 ${UUID_SIZE} 字节（正常约 30 KB）—— patchelf 版本有问题"
+        exit 1
+    fi
+    info "patchelf 体积探针：libuuid = ${UUID_SIZE} 字节 ✓"
+fi
+
 # offscreen 平台插件随包，无显示环境也能跑。
 QT_QPA_PLATFORM=offscreen "${PKG_ROOT}/启动焊缝智能评片系统.sh" --selftest || {
     red "自检失败 —— 检查依赖收集与 RPATH"
-    find "${PKG_ROOT}" -name '*.so*' | head -50
+    find "${PKG_ROOT}" -name '*.so*' 2>/dev/null | head -50 || ls -R "${PKG_ROOT}/lib" | head -60
     exit 1
 }
 

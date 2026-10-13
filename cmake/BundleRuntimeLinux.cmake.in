@@ -98,6 +98,51 @@ if(_weld_unresolved)
 endif()
 
 # ---------------------------------------------------------------------------
+# 「目标系统没有、但 Qt 硬依赖」的系统库：必须随包。
+#
+# ⚠️ Qt 6.5 的 xcb 平台插件（libqxcb.so）NEEDED 里有 libxcb-cursor.so.0，
+#    而 el8（CentOS 8 / UOS 20 / Deepin 20）的仓库里**根本没有**这个包
+#    （RHEL 9 才加进来）—— 不随包就是「X11 会话下 xcb 插件加载失败 → 起不来」，
+#    而且报错只有一行 "Could not load the Qt platform plugin xcb"，
+#    极难定位。
+#    其余几个 xcb leaf 库同属一类：目标机的桌面环境不一定装了，干脆一起带上。
+#    它们都是 X 协议客户端小库、ABI 稳定，随包无副作用。
+#    注意：libxcb.so.1 / libX11 / libglvnd **仍然**用目标系统那份（见上面的
+#    排除列表）—— 只有这一小撮例外。
+# ---------------------------------------------------------------------------
+set(_weld_extra_system_libs
+    libxcb-cursor.so.0 libxcb-icccm.so.4 libxcb-image.so.0
+    libxcb-keysyms.so.1 libxcb-render-util.so.0 libxcb-util.so.1)
+
+foreach(_weld_extra IN LISTS _weld_extra_system_libs)
+    # ⚠️ 这里**不能**用 find_library：install(SCRIPT) 的执行环境里，它对这
+    #    几个库一律返回 NOTFOUND（实测），而按目录 glob 是确定的。
+    set(_weld_extra_path "")
+    foreach(_weld_extra_dir IN ITEMS /usr/lib64 /usr/lib /usr/local/lib64 /usr/local/lib)
+        file(GLOB _weld_extra_cand "${_weld_extra_dir}/${_weld_extra}")
+        if(_weld_extra_cand)
+            list(GET _weld_extra_cand 0 _weld_extra_path)
+            break()
+        endif()
+    endforeach()
+    if(NOT _weld_extra_path)
+        message(WARNING
+            "随包库缺失：${_weld_extra} —— Qt 的 xcb 平台插件依赖它，产物到 "
+            "CentOS 8 一类系统上将无法开窗。\n"
+            "  构建镜像里请装上 xcb-util-cursor / xcb-util-image / xcb-util-keysyms / "
+            "xcb-util-wm / xcb-util-renderutil / xcb-util。")
+        continue()
+    endif()
+    get_filename_component(_weld_extra_real "${_weld_extra_path}" REALPATH)
+    file(INSTALL DESTINATION "${_weld_libdir}" TYPE FILE FILES "${_weld_extra_real}")
+    get_filename_component(_weld_extra_realname "${_weld_extra_real}" NAME)
+    if(NOT _weld_extra_realname STREQUAL _weld_extra)
+        file(CREATE_LINK "${_weld_extra_realname}"
+             "${_weld_libdir}/${_weld_extra}" SYMBOLIC)
+    endif()
+endforeach()
+
+# ---------------------------------------------------------------------------
 # RPATH：Qt 插件是 dlopen 进来的，不会继承 exe 的 RPATH，
 #        所以每个随包 .so 都要自己写死搜索路径。
 # ---------------------------------------------------------------------------

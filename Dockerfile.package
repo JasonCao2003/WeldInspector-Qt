@@ -1,106 +1,216 @@
 # Linux 发布包构建镜像。
 #
 # 为什么必须在容器里构建：
-#   Arch 等滚动发行版的 glibc 太新，编出来的二进制在 Ubuntu 20.04 上会
-#   直接报 "GLIBC_2.xx not found"。这里用 Ubuntu 20.04（glibc 2.31）作为
-#   基线，产出的绿色包可在 20.04 / 22.04 及更新系统上运行。
+#   Arch 等滚动发行版的 glibc 太新，编出来的二进制在 CentOS 8 上会直接报
+#   "GLIBC_2.29 not found"。目标系统里最老的一档是 **CentOS 8 / UOS 20 /
+#   Deepin 20（glibc 2.28）**，所以基座必须是 glibc 2.28 —— 这里用 Rocky
+#   Linux 8（== RHEL 8 == CentOS 8 同源，且维护到 2029）。
+#
+# 为什么 GDCM 要源码构建（而不是 dnf install gdcm-devel）：
+#   这是第二道门槛，比 glibc 更阴。el8 世代的 libstdc++ 只到 GLIBCXX_3.4.25，
+#   而发行版打包的 libgdcm 是用 GCC 9+ 编的，会要求 GLIBCXX_3.4.26 →
+#   CentOS 8 上直接 "GLIBCXX_3.4.26 not found"（glibc 明明达标也起不来）。
+#   这里用基座自带的 GCC 8 从源码编 GDCM，把 libstdc++ 需求压到 3.4.25 以内。
+#   两道门槛在打包末尾由 scripts/check-glibc-baseline.sh 统一把关。
 #
 # 为什么自己装 Qt：
-#   Ubuntu 20.04 源里没有 Qt6；22.04 的 Qt6 只有 6.2，不满足项目
-#   find_package(Qt6 6.5 REQUIRED)。用 aqtinstall 拉 Qt 官方预编译包，
-#   它基于较老的 glibc，可移植性好，且版本可控。
+#   el8 源里没有 Qt6。用 aqtinstall 拉 Qt 官方预编译包 —— 它基于 RHEL8 构建，
+#   glibc 2.28 / CXXABI_1.3.11，正好卡在目标系统的能力线上。
 #
 # 用法见 scripts/package-linux-docker.sh。
 
-FROM ubuntu:20.04
+FROM rockylinux:8
 
-ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
 
 # 版本集中在这里，升级只改这一处。
 ARG QT_VERSION=6.5.3
 ARG ORT_VERSION=1.20.1
+ARG GDCM_VERSION=3.0.24
 
 ENV QT_VERSION=${QT_VERSION}
 ENV ORT_VERSION=${ORT_VERSION}
+ENV GDCM_VERSION=${GDCM_VERSION}
 ENV QT_DIR=/opt/Qt/${QT_VERSION}/gcc_64
 ENV ORT_DIR=/opt/onnxruntime
+# el8 默认 python3 是 3.6，而 aqtinstall 要求 ≥3.7 —— 一律用 python3.9。
+ENV PY=/usr/bin/python3.9
+
+# ---------------------------------------------------------------------------
+# 仓库准备
+#
+# ⚠️ el8 把不少 -devel 包（openjpeg2-devel、libxkbcommon-x11-devel …）放在
+#    「CodeReady Builder / PowerTools」仓库里，该仓库默认**关闭** —— 不开就是
+#    "No match for argument: openjpeg2-devel"，而且报错信息完全看不出是仓库没开。
+#    dnf-plugins-core 提供 config-manager；Rocky 8.9 里这个仓库叫 powertools
+#    （更新的版本改叫 crb），两个名字都试。
+#
+# ⚠️ EPEL 也要打开 —— 而且**只有构建镜像需要**：Qt 6.5 的 xcb 平台插件硬依赖
+#    libxcb-cursor.so.0，而 el8 自己的仓库里**根本没有**这个包（EPEL 才有）。
+#    我们把它随包发出去（见 cmake/BundleRuntimeLinux.cmake.in 的 extra 列表），
+#    所以目标机不需要 EPEL。
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    dnf -y install dnf-plugins-core; \
+    dnf config-manager --set-enabled powertools \
+        || dnf config-manager --set-enabled crb \
+        || true; \
+    dnf -y install epel-release; \
+    dnf repolist
 
 # ---------------------------------------------------------------------------
 # 构建依赖
 #
-# ⚠️ 用 for 循环包住 apt：构建机网络（代理 / 镜像）抖动很常见，
-#    失败一次就整个镜像构建重来代价太大。循环里每次都 apt-get update，
-#    因为上一轮可能删掉了 lists。
+# ⚠️ 用 for 循环包住 dnf：构建机网络（代理 / 镜像）抖动很常见，
+#    失败一次就整个镜像构建重来代价太大。
 #
-# 末尾的 dpkg -s 是哨兵：确认关键依赖真的装上了。
-# ⚠️ 不要在 RUN 的续行中间插注释行 —— Dockerfile 解析器对
-#    「续行 + 注释」的处理容易踩坑，注释一律放在指令外面。
+# 末尾的 rpm -q 是哨兵：确认关键依赖真的装上了（缺失时报错要一眼看出来）。
 # ---------------------------------------------------------------------------
 RUN set -eux; \
     for _attempt in 1 2 3 4 5; do \
-        apt-get update \
-        && apt-get -o Acquire::Retries=10 \
-                  -o Acquire::http::Timeout=60 \
-                  install -y --no-install-recommends \
-               build-essential \
-               ninja-build \
-               pkg-config \
-               patchelf \
-               ca-certificates \
-               curl \
-               wget \
-               git \
-               python3 \
-               python3-dev \
-               python3-pip \
-               libzstd-dev \
-               libgl1-mesa-dev \
-               libglu1-mesa-dev \
-               libsqlite3-dev \
-               libtiff-dev \
-               libgdcm-dev \
-               nlohmann-json3-dev \
-               libxkbcommon-dev \
-               libxkbcommon-x11-dev \
-               libxcb1-dev \
-               libxcb-cursor-dev \
-               libxcb-icccm4-dev \
-               libxcb-image0-dev \
-               libxcb-keysyms1-dev \
-               libxcb-randr0-dev \
-               libxcb-render-util0-dev \
-               libxcb-shape0-dev \
-               libxcb-sync-dev \
-               libxcb-xfixes0-dev \
-               libxcb-xinerama0-dev \
-               libxcb-xkb-dev \
-               libdbus-1-dev \
-               libfontconfig1-dev \
-               libfreetype6-dev \
-               libwayland-dev \
+        dnf -y install \
+            gcc gcc-c++ make \
+            binutils \
+            pkgconf-pkg-config \
+            ca-certificates curl wget tar xz \
+            python39 python39-devel python39-pip \
+            zlib-devel \
+            libtiff-devel libwebp-devel openjpeg2-devel \
+            sqlite-devel expat-devel libuuid-devel json-c-devel \
+            mesa-libGL-devel mesa-libGLU-devel \
+            patchelf \
+            libxkbcommon-devel libxkbcommon-x11-devel \
+            libxcb-devel dbus-devel fontconfig-devel freetype-devel \
+            wayland-devel libX11-devel \
+            xcb-util-cursor xcb-util-image xcb-util-keysyms \
+            xcb-util-wm xcb-util-renderutil \
         && break \
-        || { echo "==> apt 第 ${_attempt} 次失败，清理后重试"; rm -rf /var/lib/apt/lists/*; sleep 10; }; \
+        || { echo "==> dnf 第 ${_attempt} 次失败，清理元数据后重试"; dnf clean all || true; sleep 10; }; \
     done; \
-    rm -rf /var/lib/apt/lists/*; \
-    dpkg -s libgdcm-dev libtiff-dev libsqlite3-dev ninja-build patchelf >/dev/null
+    dnf clean all || true; \
+    rpm -q gcc gcc-c++ binutils zlib-devel libtiff-devel openjpeg2-devel \
+           sqlite-devel expat-devel libuuid-devel json-c-devel python39 \
+           xcb-util-cursor patchelf
 
-# CMake：focal 自带 3.16，项目要求 >= 3.21（file(GET_RUNTIME_DEPENDENCIES)）。
-# 钉在 3.x：Qt 6.5.3 的 CMake 包没在 CMake 4 的策略下验证过，避免踩坑。
-# aqtinstall 的 pyzstd 依赖在 cp38 上要源码编译，所以 apt 里装了 python3-dev。
-RUN pip3 install --no-cache-dir --retries 10 --timeout 60 "cmake>=3.27,<4" "aqtinstall>=3.1"
+# ⚠️ patchelf **必须**用 EPEL 的包，绝不能用 PyPI 的 wheel：
+#    实测 PyPI 的 patchelf 0.19.1 在 el8 上会把每个随包 .so 撑大几十倍
+#    （33 KB 的 libuuid 被写成 2.1 MB，整个包的 lib/ 全是 2 MB 的填充），
+#    而它仍然"能跑"，只是产物臃肿且可疑。EPEL 的 0.12 行为正常。
+#    打包末尾有一道 libuuid 尺寸探针专门盯这个回归。
+#
+# ninja 走 PyPI，**故意不用 el8 的 ninja-build**：那个是 1.8.2，遇到 Qt autogen
+# 那种「一个 edge 多个输出 + depfile + deps=gcc」的规则会直接报
+#   ninja: error: multiple outputs aren't (yet?) supported by depslog
+# （CMake 为 moc 生成的 CUSTOM_COMMAND 正是这个形状）。pip 的 wheel 是 1.11+，
+# 且装在 /usr/local/bin（PATH 在 /usr/bin 之前），不会再被系统那个盖回去。
+RUN set -eux; \
+    "$PY" -m pip install --no-cache-dir --retries 10 --timeout 60 ninja; \
+    command -v ninja; \
+    command -v patchelf; \
+    patchelf --version; \
+    _ninja_mm="$(ninja --version | cut -d. -f1,2)"; \
+    printf 'ninja %s\n' "${_ninja_mm}"; \
+    if [ "$(printf '%s\n%s\n' '1.10' "${_ninja_mm}" | sort -V | head -n1)" != '1.10' ]; then \
+        echo "ninja 版本过旧（${_ninja_mm}），需要 >= 1.10"; exit 1; \
+    fi
+
+# CMake：el8 自带 3.26，项目要求 >= 3.21 —— 够用，但仍统走 pip 钉版本，
+# 免得基座升级把选进来的 cmake 换掉。钉在 3.x：Qt 6.5.3 的 CMake 包没在
+# CMake 4 的策略下验证过。aqtinstall 用来拉 Qt 官方预编译包。
+RUN "$PY" -m pip install --no-cache-dir --retries 10 --timeout 60 \
+        "cmake>=3.27,<4" "aqtinstall>=3.1"; \
+    cmake --version | head -n1
 
 # ---------------------------------------------------------------------------
-# Qt 6（官方预编译包）
+# Qt 6（官方预编译包，基于 RHEL8 构建：glibc 2.28 / CXXABI_1.3.11）
 # ---------------------------------------------------------------------------
 RUN set -eux; \
     for _attempt in 1 2 3 4 5; do \
-        aqt install-qt linux desktop "${QT_VERSION}" gcc_64 -O /opt/Qt --timeout 120 \
+        "$PY" -m aqt install-qt linux desktop "${QT_VERSION}" gcc_64 \
+            -O /opt/Qt --timeout 120 \
         && break \
         || { echo "==> aqt 第 ${_attempt} 次失败，重试"; rm -rf /opt/Qt; sleep 10; }; \
     done; \
     test -x "${QT_DIR}/bin/qmake"; \
     "${QT_DIR}/bin/qmake" -query QT_VERSION
+
+# ---------------------------------------------------------------------------
+# GDCM（源码构建，GCC 8）—— 见文件头说明。
+#
+# 装到 /usr：这样 cmake/WeldDependencies.cmake 现有的
+#   /usr/include/gdcm-* 头文件 glob 与 find_library 都能直接命中，
+#   不必再往构建脚本里塞 -DWELD_GDCM_INCLUDE_DIR。
+#
+# JPEG / CharLS 用 GDCM 自带的（与之前 Ubuntu 包的行为一致），
+# 其余（zlib / openjpeg / uuid / expat / json-c）用基座的系统库。
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    cd /tmp; \
+    for _attempt in 1 2 3 4 5; do \
+        curl -fL --retry 5 --connect-timeout 30 --max-time 300 -o gdcm.tar.gz \
+            "https://github.com/malaterre/GDCM/archive/refs/tags/v${GDCM_VERSION}.tar.gz" \
+        && break \
+        || { echo "==> 下载 GDCM 第 ${_attempt} 次失败，重试"; rm -f gdcm.tar.gz; sleep 10; }; \
+    done; \
+    tar -xzf gdcm.tar.gz; \
+    mv "GDCM-${GDCM_VERSION}" gdcm-src; \
+    cmake -S /tmp/gdcm-src -B /tmp/gdcm-build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib64 \
+        -DBUILD_SHARED_LIBS=ON \
+        -DGDCM_BUILD_SHARED_LIBS=ON \
+        -DGDCM_BUILD_APPLICATIONS=OFF \
+        -DGDCM_BUILD_TESTING=OFF \
+        -DGDCM_BUILD_EXAMPLES=OFF \
+        -DGDCM_BUILD_DOCBOOK_MANPAGES=OFF \
+        -DGDCM_WRAP_PYTHON=OFF \
+        -DGDCM_USE_SYSTEM_ZLIB=ON \
+        -DGDCM_USE_SYSTEM_UUID=ON \
+        -DGDCM_USE_SYSTEM_EXPAT=ON \
+        -DGDCM_USE_SYSTEM_OPENJPEG=ON \
+        -DGDCM_USE_SYSTEM_JSON=ON \
+        -DGDCM_USE_SYSTEM_JPEG=OFF \
+        -DGDCM_USE_SYSTEM_CHARLS=OFF \
+        -DGDCM_USE_SYSTEM_OPENSSL=OFF \
+        -DGDCM_USE_SYSTEM_POPPLER=OFF; \
+    cmake --build /tmp/gdcm-build -j"$(nproc)"; \
+    cmake --install /tmp/gdcm-build; \
+    rm -rf /tmp/gdcm-src /tmp/gdcm-build /tmp/gdcm.tar.gz; \
+    for _d in /usr/lib64 /usr/lib; do \
+        [ -d "${_d}" ] || continue; \
+        for _l in libgdcmMSFF libgdcmDSED libgdcmIOD libgdcmCommon libgdcmDICT \
+                  libgdcmMEXD libgdcmcharls libgdcmjpeg8 libgdcmjpeg12 libgdcmjpeg16; do \
+            if [ ! -e "${_d}/${_l}.so" ]; then \
+                _real="$(ls -1 "${_d}/${_l}.so."* 2>/dev/null | sort -V | tail -n1)"; \
+                [ -n "${_real}" ] && ln -sf "$(basename "${_real}")" "${_d}/${_l}.so"; \
+            fi; \
+        done; \
+    done; \
+    ldconfig; \
+    ls -l /usr/lib64/libgdcmMSFF.so* 2>/dev/null || true; \
+    ls -l /usr/lib/libgdcmMSFF.so* 2>/dev/null || true; \
+    test -e /usr/lib64/libgdcmMSFF.so -o -e /usr/lib/libgdcmMSFF.so
+
+# ---------------------------------------------------------------------------
+# nlohmann/json
+#
+# el8 仓库里没有它（Ubuntu 叫 nlohmann-json3-dev）。官方发布**单头文件**
+# json.hpp，直接放到 /usr/include/nlohmann/ 即可 —— 项目的
+# cmake/WeldDependencies.cmake 会退回到 find_path(nlohmann/json.hpp)。
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    mkdir -p /usr/include/nlohmann; \
+    for _attempt in 1 2 3 4 5; do \
+        curl -fL --retry 5 --connect-timeout 30 --max-time 120 \
+             -o /usr/include/nlohmann/json.hpp \
+             "https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp" \
+        && break \
+        || { echo "==> 下载 nlohmann/json 第 ${_attempt} 次失败，重试"; rm -f /usr/include/nlohmann/json.hpp; sleep 10; }; \
+    done; \
+    test -s /usr/include/nlohmann/json.hpp; \
+    grep -q "NLOHMANN_JSON_VERSION_MAJOR" /usr/include/nlohmann/json.hpp
 
 # ---------------------------------------------------------------------------
 # ONNX Runtime（manylinux 预编译，glibc 基线很老，安全）

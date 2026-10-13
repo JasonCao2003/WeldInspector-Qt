@@ -3,16 +3,24 @@
 
 一、运行环境
 ------------
-* 64 位 Linux 桌面系统（X11），glibc 2.31 及以上。
-  已在 Ubuntu 20.04 / 22.04 上验证。
+* 64 位 Linux 桌面系统（glibc 2.28 及以上），X11 或 Wayland 均可：
+    - X11 会话：原生支持（含 XWayland）。
+    - Wayland 会话：原生支持（随包带 wayland 平台插件与 xdg-shell 集成）。
+  已在 CentOS/Rocky 8、Ubuntu 20.04 / 22.04 上验证。
 * 无需预装 Qt、ONNX Runtime、GDCM、libtiff —— 运行库已随包提供。
+* 系统需自带的只有桌面图形栈（随包刻意的保留项）：
+    OpenGL（libglvnd/mesa）、X11（libxcb / libX11 / libxkbcommon）、
+    Wayland 客户端库（libwayland-client / -cursor / -egl，仅 Wayland 会话需要）、
+    字体与 D-Bus。任何装了桌面的发行版都具备。
+  注：libxcb-cursor 等 Qt 6.5 必需的 xcb 组件**已随包**，
+      即使目标系统仓库里没有（CentOS 8 就没有）也无需另装。
 
 二、解压与启动
 --------------
 1. 解压到**任意可写目录**，例如：
 
-       tar -xzf WeldInspector-1.1.0-linux-x86_64.tar.gz
-       cd WeldInspector-1.1.0-linux-x86_64
+       tar -xzf WeldInspector-1.2.0-linux-x86_64.tar.gz
+       cd WeldInspector-1.2.0-linux-x86_64
 
 2. 双击目录里的「启动焊缝智能评片系统.sh」，或在终端执行：
 

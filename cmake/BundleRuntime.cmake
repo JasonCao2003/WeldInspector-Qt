@@ -84,9 +84,20 @@ endif()
 if(UNIX AND NOT APPLE)
     # Qt 运行时插件。platforms / imageformats 是硬需求，
     # 少一个就是「找不到 xcb 插件」或「png 解不开」。
+    #
+    # ⚠️ wayland-* 三个目录**必须收**，否则原生 Wayland 会话下起不来：
+    #    platforms/libqwayland-generic.so 只是「平台插件」外壳，真正干活的
+    #    shell 集成（xdg-shell / wl-shell / …）在 wayland-shell-integration/ 里。
+    #    只收 platforms 会得到「No shell integration named "xdg-shell" found」
+    #    → qFatal → SIGABRT（Qt 不会自动退回 xcb）。桌面集成件同理在
+    #    wayland-decoration-client/，EGL 客户端缓冲在
+    #    wayland-graphics-integration-client/。
+    #    if(EXISTS) 兜底，Qt 版本里没有这些目录时自动跳过。
     set(_weld_qt_plugin_subdirs
         platforms imageformats iconengines platformthemes
-        styles xcbglintegrations tls networkinformation generic)
+        styles xcbglintegrations tls networkinformation generic
+        wayland-shell-integration wayland-graphics-integration-client
+        wayland-decoration-client)
 
     set(_weld_plugin_count 0)
     foreach(_sub IN LISTS _weld_qt_plugin_subdirs)

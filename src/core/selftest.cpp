@@ -31,6 +31,13 @@ namespace weld {
 namespace {
 
 /// Linux 产物的 glibc 下限（PRD NFR-4：glibc ≥ 2.28）。
+///
+/// ⚠️ 这只是**两道门槛里的第一道**。另一道是 libstdc++（GLIBCXX/CXXABI）：
+///    Qt 6.5 官方二进制要 CXXABI_1.3.11、GDCM 要高到 GLIBCXX_3.4.26，
+///    而 CentOS 8 / Debian 10 世代的 libstdc++ 只到 GLIBCXX_3.4.25。
+///    所以产物必须「基座 glibc 2.28 + GDCM 用 GCC 8 自建」同时满足；
+///    这条离线核查由 scripts/check-glibc-baseline.sh 在打包时把关，
+///    运行时这个检查只能验 glibc 一侧。
 constexpr int kMinGlibcMajor = 2;
 constexpr int kMinGlibcMinor = 28;
 

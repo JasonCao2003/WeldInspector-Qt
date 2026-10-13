@@ -86,5 +86,8 @@ data/
 *.user
 *.user.*
 *~
+# Office / LibreOffice 打开文档时留的锁文件（`.~文件名`、`.~lock.文件名#`）。
+# 它们随文档开关出现消失，不该进版本库。
+.~*
 .DS_Store
 Thumbs.db

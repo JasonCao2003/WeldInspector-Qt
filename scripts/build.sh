@@ -121,8 +121,10 @@ case "${1:-build}" in
         green "产物在 ${BUILD}/dist"
         ;;
     docker|package-linux)
-        # Linux 自包含绿色包：在 Ubuntu 20.04 容器里构建，锁定 glibc 基线，
-        # 并把 Qt / ONNX Runtime / GDCM / libtiff 全部收进包内。
+        # Linux 自包含绿色包：在 Rocky 8（glibc 2.28，= CentOS 8 同源）容器里
+        # 构建 —— 基座与最老的目标系统对齐，并把 Qt / ONNX Runtime / GDCM /
+        # libtiff 全部收进包内。两道门槛（glibc + libstdc++）由
+        # scripts/check-glibc-baseline.sh 在打包末尾核查。
         exec "${ROOT}/scripts/package-linux-docker.sh"
         ;;
     *)

@@ -65,6 +65,20 @@ scripts/package-linux-docker.sh          # 在容器里构建，产物可跨发�
 # 产物：build/linux-package-out/WeldInspector-<版本>-linux-<架构>.tar.gz
 ```
 
+**目标系统**：CentOS/Rocky 8+、Ubuntu 20.04+、UOS 20 / Deepin 20（同为
+glibc 2.28 世代）。构建基座用 **Rocky Linux 8**，与最老的目标对齐。
+
+产物有两道**互相独立**的运行时门槛，打包末尾由
+`scripts/check-glibc-baseline.sh` 逐个 ELF 核查，超线即失败：
+
+| 门槛 | 上限 | 为什么 |
+|---|---|---|
+| glibc | 2.28 | 目标系统的 glibc；基座不对就 `GLIBC_2.29 not found` |
+| libstdc++ | GLIBCXX 3.4.25 / CXXABI 1.3.11 | el8 世代 libstdc++ 的极限；发行版 libgdcm 是 GCC 9+ 编的，所以 GDCM 必须**源码构建** |
+
+验证：`scripts/verify-linux-package.sh <tar.gz>`（用 `WELD_VERIFY_IMAGE` 换目标镜像，
+支持 apt / dnf 两种包管理器）。已在 Rockylinux 8、Ubuntu 20.04 / 22.04 上通过。
+
 ### Windows：NSIS 安装包 + 绿色 ZIP
 
 ```powershell
