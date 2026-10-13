@@ -12,6 +12,7 @@
 // QActionGroup 在 <QAction> 里只是前置声明，用到 isExclusive()/actions()
 // 必须显式 include。ToolBarBuilder.h 只需要指针，够用。
 #include <QActionGroup>
+#include <QDir>
 #include <QFile>
 #include <QImage>
 #include <QPixmap>
@@ -71,6 +72,7 @@ private slots:
     void decodeRawReadsDicomSpacingAndWindowLevel();
     void decodeRawUsesFallbackSpacingForBitmaps();
     void decodeRawDecodesGb18030Text();
+    void decodeRawHandlesNonAsciiPath();
     void fitAndZoomKeepZoomInRange();
     void zoomAnchorKeepsPointUnderMouse();
     void wheelZoomUsesConfiguredStep();
@@ -360,6 +362,32 @@ void DrGuiTest::decodeRawDecodesGb18030Text() {
              QStringLiteral("荆州市世纪派创石油机械检测有限公司"));
     QCOMPARE(chinese.value(QStringLiteral("name_zh")).toString(),
              QStringLiteral("项目名称/管线名称"));
+#else
+    QSKIP("当前构建未启用 GDCM");
+#endif
+}
+
+void DrGuiTest::decodeRawHandlesNonAsciiPath() {
+#if WELD_HAVE_GDCM
+    // 回归：GDCM 在 Windows 上只认 **UTF-8** 路径（Reader::SetFileName 的
+    // 形参就是 utf8path）。若传 toLocal8Bit()（中文 Windows 上是 GBK），
+    // 路径含中文时 Read() 会失败 —— 现场症状「PNG 能导入、DICOM 报解析失败」。
+    // 这里把探针片写进中文目录，钉死非 ASCII 路径。
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString sub = dir.filePath(QStringLiteral("焊缝_底片"));
+    QVERIFY(QDir().mkpath(sub));
+    const QString path = sub + QStringLiteral("/probe_utf8.dcm");
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(weld::buildProbeDicom()) > 0);
+    }
+
+    const weld::dr::io::RawImage raw = weld::dr::io::decodeRaw(path);
+    QVERIFY2(raw.ok(), qPrintable(raw.error));
+    QCOMPARE(raw.image.width(), 8);
+    QCOMPARE(raw.image.height(), 8);
 #else
     QSKIP("当前构建未启用 GDCM");
 #endif

@@ -533,7 +533,12 @@ RawImage decodeRaw(const QString& absolutePath) {
     if (format == QString::fromLatin1(kFormatDicom) ||
         isDicomSuffix(info.fileName())) {
         gdcm::ImageReader reader;
-        reader.SetFileName(info.absoluteFilePath().toLocal8Bit().constData());
+        // ⚠️ **必须传 UTF-8，不能传 toLocal8Bit()。** GDCM 的 SetFileName
+        //    形参是 utf8path，Windows 下按 CP_UTF8 转宽字符再开文件；中文
+        //    Windows 的 toLocal8Bit() 给的是 GBK 字节，会被当 UTF-8 误读，
+        //    路径含中文（原图目录、数据目录、临时目录）时 Read() 直接失败。
+        //    详见 core/decode.cpp 里 decodeDicom() 的同款说明。
+        reader.SetFileName(info.absoluteFilePath().toUtf8().constData());
         if (!reader.Read()) {
             result.error = QStringLiteral("DICOM 解析失败（压缩格式需 GDCM 支持）");
             return result;

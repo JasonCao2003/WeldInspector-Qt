@@ -1355,6 +1355,65 @@ private slots:
 #endif
     }
 
+    /// 回归：Windows 上 GDCM 只认 **UTF-8** 路径。
+    ///
+    /// decodeDicom() 把 DICOM 落到临时文件再交给 GDCM。若路径用
+    /// toLocal8Bit()（中文 Windows 上是 GBK）传进去，GDCM 会按 UTF-8 误读，
+    /// 路径一旦含非 ASCII 字符（例如 %TEMP% 落到中文目录）就 Read() 失败 ——
+    /// 现场症状是「PNG 能导入、DICOM 报解析失败」。这里把临时目录切到中文名，
+    /// 钉死「非 ASCII 路径也能解码」。
+    ///
+    /// ⚠️ 上一条（Linux 常见的 UTF-8 locale）toLocal8Bit() 恰等于 UTF-8，
+    ///    所以这条主要守 Windows；在 Linux 上也必须通过。
+    void dicomProbeDecodesFromNonAsciiTempDir() {
+#if WELD_HAVE_GDCM
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString nonAscii = dir.filePath(QStringLiteral("焊缝_底片"));
+        QVERIFY(QDir().mkpath(nonAscii));
+
+        // QDir::tempPath() 每次调用都重新读环境变量：Unix 看 TMPDIR，
+        // Windows 看 TMP / TEMP。三个都设，覆盖两个平台。
+        //
+        // ⚠️ qputenv 收的是**平台本地 8bit 字节**（Windows 走 CRT/ANSI，
+        //    Unix 是原始字节），所以这里必须用 toLocal8Bit() 才能让
+        //    QDir::tempPath() 还原出正确的中文路径 —— 被测的产品代码才是
+        //    那个该用 toUtf8() 的地方（GDCM 的契约）。
+        const QByteArray oldTmpDir = qgetenv("TMPDIR");
+        const QByteArray oldTmp = qgetenv("TMP");
+        const QByteArray oldTemp = qgetenv("TEMP");
+        const QByteArray localBytes = nonAscii.toLocal8Bit();
+        qputenv("TMPDIR", localBytes);
+        qputenv("TMP", localBytes);
+        qputenv("TEMP", localBytes);
+
+        bool decodedOk = false;
+        try {
+            const DecodedImage decoded =
+                decodeImage(buildProbeDicom(), QStringLiteral("probe.dcm"));
+            decodedOk = !decoded.image.isNull() && decoded.image.width() == 8;
+        } catch (const std::exception&) {
+            decodedOk = false;
+        }
+
+        // 恢复环境，别影响同进程后续用例（断言之前先还原）。
+        const auto restore = [](const char* key, const QByteArray& value) {
+            if (value.isNull() || value.isEmpty())
+                qunsetenv(key);
+            else
+                qputenv(key, value);
+        };
+        restore("TMPDIR", oldTmpDir);
+        restore("TMP", oldTmp);
+        restore("TEMP", oldTemp);
+
+        QVERIFY2(decodedOk,
+                 "临时目录含非 ASCII 字符时 DICOM 解码失败（GDCM 路径必须传 UTF-8）");
+#else
+        QSKIP("当前构建未启用 GDCM");
+#endif
+    }
+
 private:
     /// 测试用的建档参数。
     static NewImage makeNewImage() {

@@ -274,7 +274,16 @@ DecodedImage decodeDicom(const QByteArray& data, const QString& filename) {
     }
 
     gdcm::ImageReader reader;
-    reader.SetFileName(tempFile.fileName().toLocal8Bit().constData());
+    // ⚠️ **必须传 UTF-8，不能传 toLocal8Bit()。**
+    //    GDCM 的 Reader::SetFileName 形参就叫 utf8path，Windows 下它用
+    //    System::ConvertToUNC() → MultiByteToWideChar(**CP_UTF8**) 转宽字符再
+    //    开文件（见 gdcmSystem.cxx / gdcmReader.cxx）。中文 Windows 的
+    //    toLocal8Bit() 给的是 GBK/CP936 字节，GDCM 按 UTF-8 解释 → 路径乱掉
+    //    → file_not_found → Read() 返回 false。表现就是「PNG 能导入、DICOM
+    //    报解析失败」，且**只取决于路径里有没有非 ASCII 字符**：
+    //    临时目录（QTemporaryFile 落在 %TEMP%）一旦含中文，这里必挂。
+    //    Linux 侧 toUtf8() 同样是文件名原始字节（GDCM 直接 ifstream::open）。
+    reader.SetFileName(tempFile.fileName().toUtf8().constData());
     if (!reader.Read()) {
         throw DecodeError(QStringLiteral("DICOM 解析失败：%1（压缩格式需 GDCM 的 JPEG/"
                                          "JPEG-LS/JPEG2000/RLE 支持）")
