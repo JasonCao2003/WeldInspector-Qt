@@ -12,6 +12,7 @@ C++17 / Qt 6 Widgets 桌面应用：**ONNX 缺陷检测 + 人工复核 + 评定�
 | [`待完善清单.md`](待完善清单.md) | **未做的事**、已知限制、下一步优先级 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 每一项改动的原因与踩过的坑 |
 | [`工业DR评片软件_C++Qt6_开发Prompt.md`](docs/工业DR评片软件_C++Qt6_开发Prompt.md) | 原始需求（部分条目已按实际使用裁剪，差异记在 CHANGELOG） |
+| [`RELEASING.md`](RELEASING.md) | 版本号与发布规范：一版两包，tag 不带平台后缀 |
 
 ---
 
@@ -85,6 +86,10 @@ glibc 2.28 世代）。构建基座用 **Rocky Linux 8**，与最老的目标对
 scripts/build-windows.ps1
 # 产物：build/windows/dist/WeldInspector-<版本>-win64.exe / .zip
 ```
+
+> 版本号、tag、Release 名称与产物命名的**统一口径**见
+> [`RELEASING.md`](RELEASING.md)：一个版本号对应两端产物
+> （`WeldInspector-<版本>-win64` / `WeldInspector-<版本>-linux-<架构>`）。
 
 ---
 
