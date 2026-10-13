@@ -205,6 +205,14 @@ if(WIN32)
 endif()
 
 # ---------------------------------------------------------------------------
+# 开发期部署（Windows）
+# 把 Qt 运行库/插件与 onnxruntime.dll 摆到**构建目录**，让「工程里直接跑」
+# 与安装包行为一致 —— 否则会报「找不到 Qt 平台插件」，或踩到 System32 里
+# Windows 自带的 onnxruntime.dll。见 cmake/DevDeploy.cmake。
+# ---------------------------------------------------------------------------
+include(cmake/DevDeploy.cmake)
+
+# ---------------------------------------------------------------------------
 # 测试
 # ---------------------------------------------------------------------------
 if(WELD_BUILD_TESTS)
@@ -237,4 +245,5 @@ message(STATUS "  Qt            : ${Qt6_VERSION}")
 message(STATUS "  ONNX Runtime  : ${WELD_ORT_STATUS}")
 message(STATUS "  GDCM          : ${WELD_GDCM_STATUS}")
 message(STATUS "  libtiff       : ${WELD_TIFF_STATUS}")
+message(STATUS "  开发期部署    : ${WELD_DEV_DEPLOY_STATUS}")
 message(STATUS "")

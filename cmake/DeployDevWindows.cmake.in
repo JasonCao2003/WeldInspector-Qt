@@ -1,0 +1,73 @@
+# 由 cmake/DevDeploy.cmake 用 configure_file 生成；作为 POST_BUILD 脚本执行。
+# 不要手工编辑本文件；改 .in 源文件。
+#
+# 变量（由构建命令传入）：
+#   TARGET_DIR —— exe 所在目录（$<TARGET_FILE_DIR:weldinspector>）
+#   CONFIG     —— 当前配置（$<CONFIG>，用于选 --debug / --release）
+
+file(TO_CMAKE_PATH "${TARGET_DIR}" TARGET_DIR)
+if(TARGET_DIR STREQUAL "" OR NOT EXISTS "${TARGET_DIR}")
+    return()
+endif()
+
+set(_wdq "@WELD_DEV_WINDEPLOYQT@")
+set(_ort "@WELD_DEV_ORT_DLL@")
+set(_qtconf "@WELD_DEV_QTCONF@")
+set(_qt_platforms "@WELD_DEV_QT_PLATFORMS@")
+
+# 按配置选模式与平台插件名（Debug 用 qwindowsd.dll，Release 用 qwindows.dll）。
+if(CONFIG STREQUAL "Debug")
+    set(_wdq_mode "--debug")
+    set(_suffix "d")
+else()
+    set(_wdq_mode "--release")
+    set(_suffix "")
+endif()
+set(_platform_plugin "qwindows${_suffix}.dll")
+
+# 已经部署过（该配置的平台插件在）就不重复跑 windeployqt —— 增量构建保持秒级。
+if(NOT EXISTS "${TARGET_DIR}/platforms/${_platform_plugin}")
+    if(EXISTS "${_wdq}")
+        message(STATUS "开发期部署：windeployqt ${_wdq_mode} --dir ${TARGET_DIR}")
+        execute_process(
+            COMMAND "${_wdq}" "${_wdq_mode}" --no-translations
+                    --no-system-d3d-compiler --no-opengl-sw
+                    --dir "${TARGET_DIR}" "${TARGET_DIR}/weldinspector.exe"
+            RESULT_VARIABLE _rc)
+        if(NOT _rc EQUAL 0)
+            message(WARNING "windeployqt 失败（退出码 ${_rc}）—— 产物可能仍缺 Qt 运行库")
+        endif()
+    else()
+        message(WARNING "windeployqt 不存在，跳过 Qt 部署：${_wdq}")
+    endif()
+endif()
+
+# qt.conf：与安装包一致，把插件根目录钉死在 exe 同目录（Plugins = .），
+# 免得 Qt 回退到编译期前缀（开发机上恰好装着 Qt 时看不出来，换机就炸）。
+if(NOT _qtconf STREQUAL "" AND EXISTS "${_qtconf}"
+   AND NOT EXISTS "${TARGET_DIR}/qt.conf")
+    message(STATUS "开发期部署：qt.conf -> ${TARGET_DIR}")
+    file(COPY "${_qtconf}" DESTINATION "${TARGET_DIR}")
+endif()
+
+# windeployqt 只摆 qwindows.dll，而 --selftest 走 offscreen（见 main.cpp），
+# 单元/冒烟测试也常设 QT_QPA_PLATFORM=offscreen。缺了它就是 qFatal 直接崩。
+# 这里从 Qt 安装目录补齐 offscreen / minimal（qt.conf 已把插件根钉在 exe 目录）。
+foreach(_extra "qoffscreen" "qminimal")
+    set(_file "${_extra}${_suffix}.dll")
+    if(EXISTS "${_qt_platforms}/${_file}"
+       AND NOT EXISTS "${TARGET_DIR}/platforms/${_file}")
+        message(STATUS "开发期部署：${_file} -> ${TARGET_DIR}/platforms")
+        file(COPY "${_qt_platforms}/${_file}" DESTINATION "${TARGET_DIR}/platforms")
+    endif()
+endforeach()
+
+# ⚠️ onnxruntime.dll 必须显式放到 exe 旁，不能只依赖 PATH：
+#    C:\Windows\System32 里 Windows 自带的 onnxruntime.dll（Windows ML，版本与
+#    官方包不一致）在 DLL 搜索顺序里优先于 PATH，会被抢先加载并因 API 版本
+#    不符直接崩溃。（安装包由 BundleRuntimeWindows.cmake.in 负责同名逻辑。）
+if(NOT _ort STREQUAL "" AND EXISTS "${_ort}"
+   AND NOT EXISTS "${TARGET_DIR}/onnxruntime.dll")
+    message(STATUS "开发期部署：onnxruntime.dll -> ${TARGET_DIR}")
+    file(COPY "${_ort}" DESTINATION "${TARGET_DIR}")
+endif()
