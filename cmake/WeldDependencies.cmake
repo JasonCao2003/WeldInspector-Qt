@@ -175,7 +175,27 @@ foreach(_name IN LISTS _weld_gdcm_lib_names)
 endforeach()
 
 set(WELD_GDCM_FOUND FALSE)
-if(GDCM_INCLUDE_DIR AND WELD_GDCM_LIBRARIES)
+if(WIN32 AND TARGET gdcmMSFF)
+    # 仅 Windows 走这条分支：vcpkg 的 GDCM 3.x CONFIG 包会提供一套 IMPORTED 目标
+    # （注意**没有** GDCM:: 前缀），并且按配置区分 Release / Debug。优先用它：
+    # 手工 find_library 在多配置生成器（VS）下会抓到 debug 库，和 Release 编译
+    # 混用会报 LNK2038（RuntimeLibrary 不匹配）。
+    #
+    # ⚠️ 特意限定 WIN32：Linux 侧（含源码构建 GDCM 的打包链路）已用下方手工路径
+    #    验证通过，行为保持不变；CONFIG 目标分支不在 Linux 生效。
+    set(_weld_gdcm_targets gdcmMSFF gdcmMEXD gdcmIOD gdcmDSED gdcmDICT gdcmCommon gdcmcharls)
+    set(_weld_gdcm_target_list "")
+    foreach(_weld_gdcm_target IN LISTS _weld_gdcm_targets)
+        if(TARGET ${_weld_gdcm_target})
+            list(APPEND _weld_gdcm_target_list ${_weld_gdcm_target})
+        endif()
+    endforeach()
+    add_library(WELD_GDCM_LIB INTERFACE IMPORTED)
+    set_property(TARGET WELD_GDCM_LIB PROPERTY
+                 INTERFACE_LINK_LIBRARIES "${_weld_gdcm_target_list}")
+    set(WELD_GDCM_STATUS "found (config targets: ${_weld_gdcm_target_list})")
+    set(WELD_GDCM_FOUND TRUE)
+elseif(GDCM_INCLUDE_DIR AND WELD_GDCM_LIBRARIES)
     # 整组共享库：转成「裸路径列表」交给 imported target。
     add_library(WELD_GDCM_LIB INTERFACE IMPORTED)
     set_property(TARGET WELD_GDCM_LIB PROPERTY
@@ -262,7 +282,9 @@ WELD_REQUIRED(WELD_ORT_FOUND "ONNX Runtime C++" "${WELD_ORT_STATUS}"
 # 打包用：运行库搜索目录 + Windows 需要随包的 DLL。
 # BundleRuntime.cmake 读这些变量，把非系统依赖收进包。
 # ---------------------------------------------------------------------------
-set(WELD_ORT_DLL "")
+# ⚠️ 不要在这里先 `set(WELD_ORT_DLL "")`：CMake 4.x 的 find_file 看到同名变量
+#    已定义（哪怕只是空串）就直接短路、根本不搜，于是永远找不到 DLL、永远打
+#    那条「没找到 onnxruntime.dll」的假警告。默认值留到搜索之后再补。
 if(WELD_ORT_FOUND AND ORT_LIBRARY)
     get_filename_component(WELD_ORT_LIB_DIR "${ORT_LIBRARY}" DIRECTORY)
     if(WIN32)
@@ -278,6 +300,9 @@ if(WELD_ORT_FOUND AND ORT_LIBRARY)
                             "安装产物可能缺运行库，用 -DWELD_ORT_DLL=<路径> 指定")
         endif()
     endif()
+endif()
+if(NOT DEFINED WELD_ORT_DLL)
+    set(WELD_ORT_DLL "")
 endif()
 
 set(WELD_RUNTIME_SEARCH_DIRS "")

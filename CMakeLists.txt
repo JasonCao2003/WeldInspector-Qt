@@ -190,6 +190,10 @@ if(WIN32)
     if(EXISTS "${WELD_RC_TEMPLATE}" AND EXISTS "${WELD_ICON_FILE}")
         # rc.exe 对正斜杠支持不稳，统一成 Windows 本地写法（反斜杠）。
         file(TO_NATIVE_PATH "${WELD_ICON_FILE}" WELD_ICON_FILE)
+        # ⚠️ 但 rc.exe 又把字符串里的反斜杠当转义符：`\a` 会变成 0x07，于是
+        #    形如 ...\assets\... 的路径被写坏、报 RC2135 file not found。
+        #    所以喂给 .rc 的路径必须把每个 \ 写成 \\。
+        string(REPLACE "\\" "\\\\" WELD_ICON_FILE_RC "${WELD_ICON_FILE}")
         configure_file("${WELD_RC_TEMPLATE}" "${CMAKE_CURRENT_BINARY_DIR}/weldinspector.rc" @ONLY)
         target_sources(weldinspector PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/weldinspector.rc")
         if(TARGET weldinspector_console)

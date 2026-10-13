@@ -1,4 +1,4 @@
-# 焊缝智能评片系统 —— Windows 一键构建 + 打包（MSVC + vcpkg + NSIS + Qt windeployqt）。
+﻿# 焊缝智能评片系统 —— Windows 一键构建 + 打包（MSVC + vcpkg + NSIS + Qt windeployqt）。
 #
 # 前置条件（缺一不可）：
 #   * Visual Studio 2022（含「使用 C++ 的桌面开发」）
@@ -94,8 +94,16 @@ if ($LASTEXITCODE -ne 0) { Fail "编译失败" }
 if (-not $SkipTests) {
     Info "单元测试 + 冒烟"
     $env:QT_QPA_PLATFORM = "offscreen"
+    # Windows 上测试进程要靠 PATH 找 Qt / ONNX Runtime 的运行库（Linux 走 RPATH）。
+    $env:Path = "$QtDir\bin;$(Join-Path $OrtDir 'lib');$env:Path"
+    # ⚠️ 脚本顶上 $ErrorActionPreference="Stop"：native 程序写到 stderr 的
+    #    任何一行（例如失败时的 "Errors while running CTest"）都会让 PS 5.1
+    #    当成致命错误直接中断。这里临时放宽，成败改由退出码判定。
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     ctest --test-dir (Join-Path $Root $BuildDir) -C Release --output-on-failure
-    if ($LASTEXITCODE -ne 0) { Fail "测试失败" }
+    $testCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($testCode -ne 0) { Fail "测试失败" }
     Remove-Item Env:\QT_QPA_PLATFORM
 }
 
@@ -106,8 +114,13 @@ $generators = if ($script:HaveNsis) { @("NSIS", "ZIP") } else { @("ZIP") }
 Info ("打包：" + ($generators -join ", "))
 $dist = Join-Path $Root "$BuildDir/dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
+# CPack 会把「NSIS 与 CPACK_INCLUDE_TOPLEVEL_DIRECTORY 不兼容」这类提示写到
+# stderr（只是提示，CPack 会自行复位为 0）。同样不能用 Stop 打断。
+$prevEap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 cpack --config (Join-Path $Root "$BuildDir/CPackConfig.cmake") -B $dist -G ($generators -join ";")
-if ($LASTEXITCODE -ne 0) { Fail "CPack 打包失败" }
+$packCode = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($packCode -ne 0) { Fail "CPack 打包失败" }
 
 Info "产物"
 Get-ChildItem $dist | ForEach-Object { Write-Host "    $($_.Name)  ($([math]::Round($_.Length/1MB,1)) MB)" }

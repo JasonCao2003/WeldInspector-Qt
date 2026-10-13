@@ -71,7 +71,25 @@ if(WIN32)
     endif()
     list(REMOVE_DUPLICATES _weld_win_search_dirs)
 
-    set(WELD_BUNDLE_SEARCH_DIRS "${_weld_win_search_dirs}")
+    # ⚠️ 这些路径会被 configure_file 原样塞进生成脚本里的字符串字面量。
+    #    Windows 的反斜杠在 CMake 字符串里是转义符：C:\vcpkg → \v、C:\Users → \U
+    #    都非法，直接 parse 失败。统一转正斜杠（CMake 在 Windows 上原生接受）。
+    set(_weld_win_search_dirs_norm "")
+    foreach(_weld_dir IN LISTS _weld_win_search_dirs)
+        if(_weld_dir)
+            file(TO_CMAKE_PATH "${_weld_dir}" _weld_dir)
+            list(APPEND _weld_win_search_dirs_norm "${_weld_dir}")
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES _weld_win_search_dirs_norm)
+
+    # ORT 的 DLL 要显式随包（见 .in 里的说明），先把路径规整成正斜杠，
+    # 免得 C:\... 的反斜杠在生成脚本里变成非法转义。
+    if(WELD_ORT_DLL)
+        file(TO_CMAKE_PATH "${WELD_ORT_DLL}" WELD_ORT_DLL)
+    endif()
+
+    set(WELD_BUNDLE_SEARCH_DIRS "${_weld_win_search_dirs_norm}")
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BundleRuntimeWindows.cmake.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/weld_bundle_runtime.cmake"
                    @ONLY)

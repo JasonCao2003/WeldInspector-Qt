@@ -3,6 +3,12 @@
 #
 # windeployqt（见 Install.cmake）已经把 Qt 运行库与插件摆到 bin/，
 # 这里补上其余 DLL：ONNX Runtime、vcpkg 提供的 GDCM / libtiff 等。
+#
+# CMake 4.4+：GET_RUNTIME_DEPENDENCIES 匹配前先规范化路径。不设这条策略
+# 每次打包都会刷一大屏 CMP0207 警告（结果本身没差别）。
+if(POLICY CMP0207)
+    cmake_policy(SET CMP0207 NEW)
+endif()
 
 set(_weld_prefix "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
 set(_weld_bindir "${_weld_prefix}/@CMAKE_INSTALL_BINDIR@")
@@ -35,4 +41,14 @@ if(_weld_unresolved)
     foreach(_weld_missing IN LISTS _weld_unresolved)
         message(STATUS "    ${_weld_missing}")
     endforeach()
+endif()
+
+# ⚠️ ONNX Runtime 的 DLL 必须**显式**随包，不能只靠上面的 GET_RUNTIME_DEPENDENCIES：
+#    Windows 系统目录（如 C:\Windows\system32）里可能存在同名 onnxruntime.dll
+#    （别的软件装的），解析会命中它、再被 POST_EXCLUDE 的 .*system32.* 排除 ——
+#    结果包里没有 onnxruntime.dll，exe 直接起不来（加载期 0xc0000135）。
+set(_weld_ort_dll "@WELD_ORT_DLL@")
+if(_weld_ort_dll AND EXISTS "${_weld_ort_dll}")
+    message(STATUS "随包 DLL(ORT): ${_weld_ort_dll}")
+    file(INSTALL DESTINATION "${_weld_bindir}" TYPE SHARED_LIBRARY FILES "${_weld_ort_dll}")
 endif()

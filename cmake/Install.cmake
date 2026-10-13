@@ -61,6 +61,12 @@ endif()
 if(WIN32)
     set(WELD_WINDEPLOYQT "" CACHE FILEPATH "windeployqt 可执行文件路径（留空自动查找）")
 
+    # ⚠️ qt.conf 必须随包：否则 Qt 会回退到编译期前缀（打包机的 Qt 安装目录）
+    #    找插件 —— 目标机没装 Qt 就报「找不到平台插件」起不来。exe 在 bin/，
+    #    windeployqt 把插件放在 bin/platforms 等，故 Plugins = .。
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/qt.conf
+            DESTINATION ${CMAKE_INSTALL_BINDIR})
+
     if(NOT WELD_WINDEPLOYQT)
         # Qt 6.5+ 提供 Qt6::windeployqt 导入目标，最省事。
         if(TARGET Qt6::windeployqt)
@@ -102,5 +108,24 @@ if(WIN32)
                 message(FATAL_ERROR \"windeployqt 失败（退出码 \${_weld_wdq_result}）\")
             endif()
         ")
+    endif()
+
+    # --selftest / 无显示环境会强制 QT_QPA_PLATFORM=offscreen（见 src/main.cpp），
+    # 而 windeployqt 默认只摆 qwindows.dll —— 缺 qoffscreen.dll 时 --selftest
+    # 会 qFatal("Could not find the Qt platform plugin \"offscreen\"") 直接 abort。
+    # 这里按 windeployqt 所在目录反推 Qt 前缀，显式补上该插件（仅 Windows；
+    # Linux 侧的平台插件由 BundleRuntime.cmake 的 platforms 列表统一处理）。
+    if(WELD_WINDEPLOYQT)
+        get_filename_component(_weld_qt_bin_dir "${WELD_WINDEPLOYQT}" DIRECTORY)
+        get_filename_component(_weld_qt_prefix "${_weld_qt_bin_dir}" DIRECTORY)
+        set(_weld_qoffscreen "${_weld_qt_prefix}/plugins/platforms/qoffscreen.dll")
+        if(EXISTS "${_weld_qoffscreen}")
+            install(FILES "${_weld_qoffscreen}"
+                    DESTINATION ${CMAKE_INSTALL_BINDIR}/platforms)
+        else()
+            message(WARNING
+                "未找到 qoffscreen.dll：${_weld_qoffscreen}\n"
+                "  --selftest 在无显示环境（强制 offscreen 平台）下会失败。")
+        endif()
     endif()
 endif()

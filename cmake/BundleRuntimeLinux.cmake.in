@@ -3,6 +3,11 @@
 #
 # 目标：把 exe 依赖的非系统共享库收进 <prefix>/lib，并用 patchelf 写死 RPATH，
 #       让绿色包在没装 Qt / ONNX Runtime / GDCM 的机器上解压即用。
+#
+# CMake 4.4+：GET_RUNTIME_DEPENDENCIES 匹配前先规范化路径（消 CMP0207 警告）。
+if(POLICY CMP0207)
+    cmake_policy(SET CMP0207 NEW)
+endif()
 
 set(_weld_prefix "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
 set(_weld_bindir "${_weld_prefix}/@CMAKE_INSTALL_BINDIR@")
