@@ -4,7 +4,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
-#include <QStandardPaths>
 
 #include "app/config.h"
 
@@ -18,13 +17,6 @@
 
 namespace weld {
 namespace {
-
-/// 本次运行是否沿用了老数据目录。由 resolveDataDir() 写入。
-bool g_legacyInUse = false;
-
-bool hasDatabase(const QString& directory) {
-    return QFileInfo::exists(directory + QStringLiteral("/") + QLatin1String(kDbFileName));
-}
 
 /// 「用户选定的数据目录」存在哪。
 ///
@@ -120,35 +112,9 @@ QString AppPaths::appDir() {
     //    解包目录）；不存在就直接从 /proc/self/exe（Linux）或
     //    argv[0]（兜底）解析可执行文件路径。
     if (QCoreApplication::instance() != nullptr) {
-        // 打包后不能用可执行文件所在目录之外的推导：onefile 模式下
-        // applicationDirPath() 指向解包出来的临时目录，退出即删 —— 数据会跟着消失。
         return QCoreApplication::applicationDirPath();
     }
     return executableDirFallback();
-}
-
-QString AppPaths::userDataDir() {
-    QString base;
-#ifdef Q_OS_WIN
-    // %LOCALAPPDATA% 而不是 %APPDATA%：后者是漫游配置，
-    // 影像副本动辄几个 GB，不该跟着漫游。
-    base = qEnvironmentVariable("LOCALAPPDATA");
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/AppData/Local");
-#else
-    base = qEnvironmentVariable("XDG_DATA_HOME");
-    if (base.isEmpty())
-        base = QDir::homePath() + QStringLiteral("/.local/share");
-#endif
-    return base + QLatin1Char('/') + QLatin1String(kAppSlug);
-}
-
-QString AppPaths::legacyDataDir() {
-    return appDir() + QStringLiteral("/data");
-}
-
-bool AppPaths::legacyDataInUse() {
-    return g_legacyInUse;
 }
 
 QString AppPaths::configuredDataDir() {
@@ -245,7 +211,6 @@ AppPaths AppPaths::create(const QString& dataDirOverride) {
     paths.root = appDir();
 
     QString resolved;
-    g_legacyInUse = false;
 
     if (!dataDirOverride.isEmpty()) {
         resolved = QDir(dataDirOverride).absolutePath();
@@ -260,13 +225,12 @@ AppPaths AppPaths::create(const QString& dataDirOverride) {
             if (!configured.isEmpty()) {
                 resolved = QDir(configured).absolutePath();
             } else {
-                resolved = userDataDir();
-                const QString legacy = legacyDataDir();
-                // 老目录里有库、而用户目录还是空的 → 沿用老目录。
-                // 升级后别让用户的数据凭空「消失」。
-                if (legacy != resolved && hasDatabase(legacy) && !hasDatabase(resolved)) {
-                    g_legacyInUse = true;
-                    resolved = legacy;
+                const QDir programDir(paths.root);
+                // 安装包把可执行文件放在 bin/，运行数据放在安装根目录。
+                if (programDir.dirName().compare(QStringLiteral("bin"), Qt::CaseInsensitive) == 0) {
+                    resolved = QDir::cleanPath(programDir.filePath(QStringLiteral("../data")));
+                } else {
+                    resolved = programDir.filePath(QStringLiteral("data"));
                 }
             }
         }
@@ -274,8 +238,7 @@ AppPaths AppPaths::create(const QString& dataDirOverride) {
 
     paths.dataDir = resolved;
     paths.dbPath = resolved + QLatin1Char('/') + QLatin1String(kDbFileName);
-    // 模型放用户目录，不跟程序目录走：模型近 400MB，不随包分发，
-    // 既然要单独拷贝/下载，落点就必须是可写位置。
+    // 下载或导入的模型放在可写数据目录。
     paths.modelsDir = resolved + QStringLiteral("/models");
     paths.programModelsDir = paths.root + QStringLiteral("/models");
     paths.ensure();

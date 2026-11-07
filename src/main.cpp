@@ -83,7 +83,6 @@ QString buildPathsReport(const AppPaths& paths) {
     line("展示图目录", paths.previewsDir());
     line("导出目录", paths.exportsDir());
     line("日志目录", paths.logsDir());
-    line("沿用旧目录", AppPaths::legacyDataInUse() ? QStringLiteral("是") : QStringLiteral("否"));
     return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
@@ -294,12 +293,6 @@ int run(int argc, char** argv) {
 
     Logger::instance().logStartupInfo(kAppName,
                                       QString::fromLatin1(kAppVersion), paths.dataDir);
-    if (AppPaths::legacyDataInUse()) {
-        Logger::instance().app(QStringLiteral("WARNING"), QStringLiteral("weldinspector"),
-                               QStringLiteral("沿用旧数据目录 %1（其中已有数据库，"
-                                              "而用户数据目录还是空的）")
-                                   .arg(paths.dataDir));
-    }
 
     MainWindow window(paths, *context.db, *context.repo);
     window.show();

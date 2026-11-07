@@ -3,7 +3,7 @@
 // 目录分两类，别混：
 //   * **程序目录** —— 只读为主，放 models/ 权重与随包资源。
 //   * **数据目录** —— 所有可写的东西：数据库、原图副本、导出、日志。
-//     默认放用户目录，不放程序目录（Program Files / /opt 下普通用户无写权限）。
+//     安装版默认放在与 bin/ 同级的 data/，可由用户覆盖。
 #pragma once
 
 #include <QString>
@@ -37,15 +37,6 @@ public:
     ///
     /// @return 成功返回空串；失败返回可直接展示给用户的错误描述。
     static QString moveDataDirectory(const QString& from, const QString& to);
-
-    /// 默认数据目录：Windows 用 %LOCALAPPDATA%，其它用 $XDG_DATA_HOME。
-    static QString userDataDir();
-
-    /// 老版本默认的 <程序目录>/data。
-    static QString legacyDataDir();
-
-    /// 本次是否因为「老目录里有旧数据」而继续用 <程序目录>/data。
-    static bool legacyDataInUse();
 
     /// 程序所在目录。打包后等于 exe 所在目录。
     static QString appDir();

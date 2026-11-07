@@ -33,6 +33,15 @@ if(WIN32)
     set(CPACK_NSIS_MODIFY_PATH OFF)
     # exe 装在 bin/（与 AppPaths::resourcePath() 的相对布局一致）。
     set(CPACK_NSIS_EXECUTABLES_DIRECTORY "bin")
+    # Program Files 下只有运行数据需要允许普通用户写入。
+    # 使用内置 Users 组的 SID，兼容不同语言的 Windows。
+    set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS [=[
+        CreateDirectory "$INSTDIR\data"
+        nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR\data" /grant "*S-1-5-32-545:(OI)(CI)M" /L'
+        Pop $0
+        StrCmp $0 "0" +2
+        MessageBox MB_OK|MB_ICONEXCLAMATION "无法设置数据目录写入权限：$INSTDIR\data"
+    ]=])
     set(CPACK_NSIS_MENU_LINKS "焊缝智能评片系统" "bin/weldinspector.exe")
     set(CPACK_NSIS_UNINSTALL_NAME "卸载焊缝智能评片系统")
     set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
@@ -40,7 +49,6 @@ if(WIN32)
 
     # 安装程序 / 卸载程序的图标。
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/weld_inspector.ico")
-        set(CPACK_PACKAGE_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/weld_inspector.ico")
         set(CPACK_NSIS_MUI_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/weld_inspector.ico")
         set(CPACK_NSIS_MUI_UNIICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/weld_inspector.ico")
     endif()
