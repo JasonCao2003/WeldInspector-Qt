@@ -44,6 +44,7 @@ add_library(weldcore STATIC
     src/core/dicom_probe.cpp
     src/core/preprocess.cpp
     src/core/infer.cpp
+    src/core/aaclip.cpp
     src/core/rules.cpp
     src/core/labelme_json.cpp
     src/core/review_document.cpp

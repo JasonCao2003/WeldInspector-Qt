@@ -20,6 +20,7 @@
 #include "core/decode.h"
 #include "core/dicom_probe.h"
 #include "core/infer.h"
+#include "core/aaclip.h"
 #include "db/database.h"
 
 // ⚠️ 这里刻意**不 include GDCM 头文件**：自检的 DICOM 探针片是手写字节
@@ -201,11 +202,13 @@ Check checkModel(const AppPaths& paths, Database* db) {
 
     const QFileInfo info(found);
     const qint64 sizeMb = info.size() / 1024 / 1024;
-    const QString sidecar = info.absolutePath() + QLatin1Char('/') +
-                            info.completeBaseName() + QStringLiteral(".json");
     QString note;
-    if (!QFileInfo::exists(sidecar)) {
-        note = QStringLiteral("（缺 .json，推理结果会是未知类别）");
+    try {
+        const auto config=AaClipConfig::fromJson(readModelMetadata(found));
+        note=config.pixelThreshold ? QStringLiteral("（AA-CLIP，已配置像素阈值）")
+                                   : QStringLiteral("（AA-CLIP，异常窗口待人工定位）");
+    } catch (const std::exception& error) {
+        return {QStringLiteral("模型权重"),false,QString::fromUtf8(error.what())};
     }
     return {QStringLiteral("模型权重"), true,
             QStringLiteral("%1（%2 MB）%3").arg(found).arg(sizeMb).arg(note)};

@@ -1,4 +1,6 @@
 #include "ui/pages/settings_page.h"
+#include "core/aaclip.h"
+#include "core/model_install.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -143,8 +145,10 @@ void SettingsPage::buildUi() {
     spinConf_ = new QDoubleSpinBox(runtimeBox);
     spinConf_->setRange(0.01, 1.0);
     spinConf_->setSingleStep(0.05);
-    spinConf_->setDecimals(2);
-    runtimeForm->addRow(QStringLiteral("默认置信度"), spinConf_);
+    spinConf_->setDecimals(6);
+    spinConf_->setEnabled(false);
+    spinConf_->setToolTip(QStringLiteral("AA-CLIP 使用导出元数据中的图像阈值"));
+    runtimeForm->addRow(QStringLiteral("AA-CLIP 图像阈值"), spinConf_);
 
     comboSourceType_ = new QComboBox(runtimeBox);
     comboSourceType_->setEditable(true);
@@ -375,7 +379,7 @@ bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
 
 void SettingsPage::reloadRuntime() {
     editOperator_->setText(db_->getSetting(QString::fromLatin1(kKeyOperator)).toString());
-    spinConf_->setValue(db_->getSetting(QString::fromLatin1(kKeyConfThreshold), 0.25).toDouble());
+    spinConf_->setValue(mw_->detector() ? mw_->detector()->imageThreshold() : 0.0);
 
     const QString source = db_->getSetting(QString::fromLatin1(kKeySourceType)).toString();
     const int sourceIndex = comboSourceType_->findText(source);
@@ -455,7 +459,6 @@ void SettingsPage::onThemeChanged() {
 
 void SettingsPage::onSaveRuntime() {
     db_->setSetting(QString::fromLatin1(kKeyOperator), editOperator_->text().trimmed());
-    db_->setSetting(QString::fromLatin1(kKeyConfThreshold), spinConf_->value());
     db_->setSetting(QString::fromLatin1(kKeySourceType), comboSourceType_->currentText().trimmed());
     db_->setSetting(QString::fromLatin1(kKeyImageType), comboImageType_->currentText());
     db_->setSetting(QString::fromLatin1(kKeyStandardNo), comboStandard_->currentData().toString());
@@ -505,73 +508,28 @@ void SettingsPage::onImportModel() {
         QStringLiteral("ONNX (*.onnx)"));
     if (path.isEmpty()) return;
 
-    // 复制进 models/ —— 程序目录可能是只读的（Program Files / /opt）。
-    QDir().mkpath(mw_->paths().modelsDir);
-    const QString target =
-        mw_->paths().modelsDir + QLatin1Char('/') + QFileInfo(path).fileName();
-    if (QFileInfo(target) != QFileInfo(path)) {
-        if (QFile::exists(target) && !QFile::remove(target)) {
-            QMessageBox::critical(this, QStringLiteral("导入失败"),
-                                  QStringLiteral("无法覆盖 %1").arg(target));
-            return;
-        }
-        if (!QFile::copy(path, target)) {
-            QMessageBox::critical(this, QStringLiteral("导入失败"),
-                                  QStringLiteral("复制到 models/ 失败。"));
-            return;
-        }
-    }
-
-    // sidecar（.json 类别名）必须一起复制，否则推理结果是未知类别。
-    const QString sourceSidecar =
-        QFileInfo(path).absolutePath() + QLatin1Char('/') +
-        QFileInfo(path).completeBaseName() + QStringLiteral(".json");
-    const QString targetSidecar =
-        mw_->paths().modelsDir + QLatin1Char('/') +
-        QFileInfo(target).completeBaseName() + QStringLiteral(".json");
-    if (QFileInfo::exists(sourceSidecar) && !QFileInfo::exists(targetSidecar))
-        QFile::copy(sourceSidecar, targetSidecar);
-
-    QStringList classNames;
-    {
-        QFile sidecar(targetSidecar);
-        if (sidecar.open(QIODevice::ReadOnly)) {
-            const QJsonDocument doc = QJsonDocument::fromJson(sidecar.readAll());
-            for (const QJsonValue& value :
-                 doc.object().value(QStringLiteral("class_names")).toArray())
-                classNames << value.toString();
-        }
-    }
-    if (classNames.isEmpty()) {
-        QMessageBox::warning(
-            this, QStringLiteral("缺少类别名"),
-            QStringLiteral("没有找到 %1.json sidecar，推理结果会是未知类别。"
-                           "请用 scripts/export_onnx.py 重新导出模型。")
-                .arg(QFileInfo(target).completeBaseName()));
-    }
-
-    try {
-        const qint64 modelId = repo_->registerModel(
-            QFileInfo(target).completeBaseName(), QStringLiteral("1.0.0"),
-            QFileInfo(target).fileName(), classNames, QString(), 0.25, 0.45, 0.001, 100,
-            std::nullopt, /*isActive=*/true);
-        repo_->setActiveModel(modelId);
-        db_->setSetting(QString::fromLatin1(kKeyOnnxPath), QFileInfo(target).fileName());
-        repo_->syncDefectClasses(classNames);
-    } catch (const std::exception& error) {
-        QMessageBox::critical(this, QStringLiteral("导入失败"),
-                              QString::fromUtf8(error.what()));
+    const auto result=installModel(path,mw_->paths());
+    if(!result.ok) {
+        QMessageBox::critical(this,QStringLiteral("导入失败"),result.message);
         return;
     }
-
-    // 热加载：装完就能用，不必重启。
     QString message;
-    if (mw_->loadDetector(target, &message)) {
-        QMessageBox::information(this, QStringLiteral("导入成功"),
-                                 QStringLiteral("模型已导入并加载（%1 个类别）。").arg(classNames.size()));
-    } else {
-        QMessageBox::warning(this, QStringLiteral("导入成功但加载失败"), message);
+    if(!mw_->loadDetector(result.installedPath,&message)) {
+        QMessageBox::critical(this,QStringLiteral("加载失败"),message);
+        return;
     }
+    try {
+        const auto* detector=mw_->detector();
+        const auto id=repo_->registerModel(QFileInfo(path).completeBaseName(),QStringLiteral("1.0.0"),
+            QFileInfo(path).fileName(),detector->classNames(),QString(),detector->imageThreshold(),
+            .45,.001,100,std::nullopt,true);
+        repo_->setActiveModel(id);
+        db_->setSetting(QString::fromLatin1(kKeyOnnxPath),QFileInfo(path).fileName());
+        QMessageBox::information(this,QStringLiteral("导入成功"),detector->modelDescription());
+    } catch(const std::exception& error) {
+        QMessageBox::critical(this,QStringLiteral("登记失败"),QString::fromUtf8(error.what()));
+    }
+    reloadRuntime();
     reloadModels();
 }
 
@@ -598,7 +556,15 @@ void SettingsPage::onSetActiveModel() {
     for (const QVariantMap& model : repo_->listModels()) {
         if (model.value(QStringLiteral("model_name")).toString() == name &&
             model.value(QStringLiteral("version")).toString() == version) {
+            const QString path=mw_->paths().resolveOnnx(model.value(QStringLiteral("onnx_path")).toString());
+            QString message;
+            if(!mw_->loadDetector(path,&message)) {
+                QMessageBox::critical(this,QStringLiteral("激活失败"),message);
+                return;
+            }
             repo_->setActiveModel(model.value(QStringLiteral("model_id")).toLongLong());
+            db_->setSetting(QString::fromLatin1(kKeyOnnxPath),QFileInfo(path).fileName());
+            reloadRuntime();
             break;
         }
     }

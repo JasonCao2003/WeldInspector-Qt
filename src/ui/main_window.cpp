@@ -399,13 +399,12 @@ void MainWindow::loadDetectorFromSettings() {
 
     adoptModel(onnxPath);
 
-    const double threshold =
-        db_->getSetting(QString::fromLatin1(kKeyConfThreshold), 0.25).toDouble();
+    const double threshold = detector_->imageThreshold();
     detectionPage_->setDefaultThreshold(threshold);
 
     const QString fileName = QFileInfo(onnxPath).fileName();
     const QString message = QStringLiteral("模型已加载：%1（默认阈值 %2）")
-                                .arg(fileName, QString::number(threshold, 'f', 2));
+                                .arg(fileName, QString::number(threshold, 'f', 6));
     statusBar()->showMessage(message);
 
     // 状态栏常驻段：模型名与默认阈值。常驻显示的好处是滚屏/新提示把
@@ -422,7 +421,7 @@ void MainWindow::loadDetectorFromSettings() {
     }
     if (statusConf_ != nullptr) {
         statusConf_->setText(QStringLiteral("默认阈值：%1")
-                                  .arg(threshold, 0, 'f', 2));
+                                  .arg(threshold, 0, 'f', 6));
     }
 }
 
@@ -446,7 +445,7 @@ void MainWindow::adoptModel(const QString& onnxPath) {
             detector_ != nullptr ? detector_->classNames() : QStringList();
         const qint64 modelId = repo_->registerModel(
             QFileInfo(onnxPath).completeBaseName(), QStringLiteral("1.0.0"), fileName,
-            names, QString(), 0.25, 0.45, 0.001, 100, std::nullopt, true);
+            names, QString(), detector_->imageThreshold(), 0.45, 0.001, 100, std::nullopt, true);
         repo_->setActiveModel(modelId);
         // 存文件名而非绝对路径：换机器 / 挪目录后仍能解析到。
         db_->setSetting(QString::fromLatin1(kKeyOnnxPath), fileName);
@@ -505,7 +504,8 @@ bool MainWindow::loadDetector(const QString& onnxPath, QString* message) {
     }
 
     detector_ = std::move(loaded);
-    detectionPage_->setModelReady(true, QString());
+    detectionPage_->setDefaultThreshold(detector_->imageThreshold());
+    detectionPage_->setModelReady(true, detector_->modelDescription());
 
     const double elapsed = nowMs() - started;
     Logger::instance().app(QStringLiteral("INFO"), QString::fromLatin1(kLogger),

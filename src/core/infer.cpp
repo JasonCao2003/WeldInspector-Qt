@@ -1,7 +1,9 @@
 #include "core/infer.h"
+#include "core/aaclip.h"
 
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -24,33 +26,6 @@ namespace {
 
 /// 精度策略：FP32 与 Python 版一致。
 constexpr ONNXTensorElementDataType kTensorType = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
-
-/// 把类别名从 ONNX 旁的 .json sidecar 读出来。
-QStringList loadClassNames(const QString& onnxPath) {
-    const QString sidecar = QFileInfo(onnxPath).absolutePath() + QLatin1Char('/') +
-                            QFileInfo(onnxPath).completeBaseName() + QStringLiteral(".json");
-    QFile file(sidecar);
-    if (!file.open(QIODevice::ReadOnly)) {
-        throw InferError(QStringLiteral("找不到 %1（ONNX 的类别名 sidecar）。"
-                                        "请用 scripts/export_onnx.py 重新导出。")
-                             .arg(QFileInfo(sidecar).fileName()));
-    }
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    const QJsonArray names = doc.object().value(QStringLiteral("class_names")).toArray();
-    if (names.isEmpty()) {
-        throw InferError(QStringLiteral("%1 里没有 class_names 字段").arg(sidecar));
-    }
-    QStringList result;
-    result.reserve(names.size());
-    for (const QJsonValue& value : names) result << value.toString();
-    return result;
-}
-
-/// 四舍五入到 n 位小数（与 Python round(x, n) 一致）。
-double roundTo(double value, int digits) {
-    const double factor = std::pow(10.0, digits);
-    return std::round(value * factor) / factor;
-}
 
 /// Ort::Session 的模型路径参数类型是 ORTCHAR_T：Windows 上是 wchar_t、
 /// POSIX 上是 char。必须按平台给出对应的原生字符串 —— 直接传
@@ -102,6 +77,7 @@ struct OnnxDetector::Impl {
     std::unique_ptr<Ort::Session> session;
     /// 本次实际生效的 EP 名称（日志 / 自检要看「这台机器是不是真在用 GPU」）。
     QStringList providers;
+    AaClipConfig config;
 };
 
 namespace {
@@ -206,152 +182,107 @@ QStringList createSession(const QString& onnxPath, int intraOpThreads) {
 
 OnnxDetector::OnnxDetector(const QString& onnxPath)
     : impl_(std::make_unique<Impl>()), onnxPath_(QFileInfo(onnxPath).absoluteFilePath()) {
-    classNames_ = loadClassNames(onnxPath);
+    impl_->config = AaClipConfig::fromJson(readModelMetadata(onnxPath_));
+    classNames_ = {impl_->config.className()};
     impl_->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_ERROR, "weldinspector");
-    const ProviderSet providers = buildProviderSet();
+    const auto providers = buildProviderSet();
     Ort::SessionOptions options;
     configureSession(options, providers);
-
     impl_->providers = providers.names;
-    impl_->session =
-        std::make_unique<Ort::Session>(*impl_->env, toOrtPath(onnxPath_).c_str(), options);
-}
-
-OnnxDetector::OnnxDetector(const QString& onnxPath, const QStringList& classNames)
-    : impl_(std::make_unique<Impl>()),
-      onnxPath_(QFileInfo(onnxPath).absoluteFilePath()),
-      classNames_(classNames) {
-    impl_->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_ERROR, "weldinspector");
-    Ort::SessionOptions options;
-    configureSession(options, buildProviderSet());
-
-    const ProviderSet providers = buildProviderSet();
-    impl_->providers = providers.names;
-    impl_->session =
-        std::make_unique<Ort::Session>(*impl_->env, toOrtPath(onnxPath_).c_str(), options);
+    impl_->session = std::make_unique<Ort::Session>(*impl_->env, toOrtPath(onnxPath_).c_str(), options);
+    auto& session = *impl_->session;
+    Ort::AllocatorWithDefaultOptions allocator;
+    if (session.GetInputCount()!=1 || session.GetOutputCount()!=2 ||
+        std::string(session.GetInputNameAllocated(0,allocator).get())!="images")
+        throw InferError(QStringLiteral("只支持 AA-CLIP 模型（images → anomaly_score / anomaly_map）"));
+    // Keep TypeInfo alive while using its unowned TensorTypeAndShapeInfo view.
+    auto inputType=session.GetInputTypeInfo(0);
+    const auto inputInfo=inputType.GetTensorTypeAndShapeInfo();
+    if(inputInfo.GetElementType()!=kTensorType || inputInfo.GetShape()!=std::vector<int64_t>{1,3,336,336})
+        throw InferError(QStringLiteral("AA-CLIP 输入必须是 float32[1,3,336,336]"));
+    QSet<QString> outputs;
+    for(size_t i=0;i<session.GetOutputCount();++i) {
+        const auto name=QString::fromUtf8(session.GetOutputNameAllocated(i,allocator).get());
+        outputs.insert(name);
+        auto type=session.GetOutputTypeInfo(i);
+        auto info=type.GetTensorTypeAndShapeInfo();
+        const auto expected=name==QStringLiteral("anomaly_score") ? std::vector<int64_t>{1} : std::vector<int64_t>{1,336,336};
+        if(info.GetElementType()!=kTensorType || info.GetShape()!=expected)
+            throw InferError(QStringLiteral("AA-CLIP 输出 %1 的类型或形状不受支持").arg(name));
+    }
+    if(outputs!=QSet<QString>{QStringLiteral("anomaly_score"),QStringLiteral("anomaly_map")})
+        throw InferError(QStringLiteral("模型必须输出 anomaly_score 和 anomaly_map"));
 }
 
 OnnxDetector::~OnnxDetector() = default;
-
 QString OnnxDetector::providers() const { return impl_->providers.join(QLatin1Char(',')); }
-
-QVector<Detection> OnnxDetector::detect(const PreprocessResult& batch, double confThreshold,
-                                       const QHash<QString, int>& classIdMap) const {
-    if (!impl_ || !impl_->session) {
-        throw InferError(QStringLiteral("模型未加载"));
-    }
-    Ort::Session& session = *impl_->session;
-    Ort::AllocatorWithDefaultOptions allocator;
-    // 1.30 的 CreateTensor 重载要显式 MemoryInfo；输入一律在 CPU 内存里。
-    Ort::MemoryInfo memoryInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-
-    // --- 组装输入 ---
-    std::vector<Ort::Value> inputs;
-    std::vector<const char*> inputNames;
-
-    const int64_t shape[4] = {1, 3, batch.canvasH, batch.canvasW};
-    inputs.push_back(Ort::Value::CreateTensor<float>(memoryInfo,
-                                                    const_cast<float*>(batch.data()),
-                                                    size_t(batch.tensorBytes / sizeof(float)),
-                                                    shape, 4));
-    inputNames.push_back("images");
-
-    // 图可能没有 img_h/img_w（不同导出版本），所以先查输入名再决定加不加。
-    QSet<QString> available;
-    for (size_t i = 0; i < session.GetInputCount(); ++i) {
-        available.insert(QString::fromUtf8(session.GetInputNameAllocated(i, allocator).get()));
-    }
-
-    // img_h/img_w 是 0-d 标量：用 shape = {1} 而不是 nullptr，
-    // 0.7 ~ 1.23 的重载在 nullptr 形状下行为不一致。
-    //
-    // ⚠️ 张量直接借用下面的局部变量做指针，所以它们必须在 session.Run()
-    //    返回之后才析构 —— inputs 里存的是裸指针，不是拷贝。
-    const int64_t scalarShape[1] = {1};
-    int64_t imgHValue = batch.imgH;
-    int64_t imgWValue = batch.imgW;
-    if (available.contains(QStringLiteral("img_h"))) {
-        inputs.push_back(Ort::Value::CreateTensor<int64_t>(memoryInfo, &imgHValue, 1,
-                                                           scalarShape, 1));
-        inputNames.push_back("img_h");
-    }
-    if (available.contains(QStringLiteral("img_w"))) {
-        inputs.push_back(Ort::Value::CreateTensor<int64_t>(memoryInfo, &imgWValue, 1,
-                                                           scalarShape, 1));
-        inputNames.push_back("img_w");
-    }
-
-    // 输出名必须显式给出（1.30 的 Run 不再支持「按声明顺序全取」的重载）。
-    // 传 boxes/labels/scores 三个名字，返回值与它们一一对应。
-    const char* outputNames[3] = {"boxes", "labels", "scores"};
-
-    auto runStart = std::chrono::steady_clock::now();
-    auto outputs = session.Run(Ort::RunOptions{nullptr}, inputNames.data(), inputs.data(),
-                               inputs.size(), outputNames, 3);
-    const double elapsedMs =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - runStart)
-            .count();
-
-    if (outputs.size() < 3) {
-        throw InferError(QStringLiteral("ONNX 输出个数异常：期望 3（boxes/labels/scores），"
-                                        "实际 %1")
-                             .arg(int(outputs.size())));
-    }
-
-    // session.Run 按 get_outputs() 顺序返回，所以靠下标配名字。
-    const float* boxes = outputs[0].GetTensorData<float>();
-    const int64_t* labels = outputs[1].GetTensorData<int64_t>();
-    const float* scores = outputs[2].GetTensorData<float>();
-
-    const size_t boxCount = outputs[0].GetTensorTypeAndShapeInfo().GetElementCount();
-    const size_t labelCount = outputs[1].GetTensorTypeAndShapeInfo().GetElementCount();
-    const size_t scoreCount = outputs[2].GetTensorTypeAndShapeInfo().GetElementCount();
-    const size_t count = std::min({boxCount / 4, labelCount, scoreCount});
-
-    const double scaleX = batch.scaleX();
-    const double scaleY = batch.scaleY();
-
-    QVector<Detection> detections;
-    detections.reserve(int(count));
-    for (size_t i = 0; i < count; ++i) {
-        const double score = double(scores[i]);
-        if (score < confThreshold) continue;
-
-        const int labelId = int(labels[i]);
-        // ONNX 的 label 是 1-based；越界（理论上不该发生）时兜底成 class_N 风格。
-        QString name;
-        if (labelId >= 1 && labelId <= int(classNames_.size()))
-            name = classNames_.at(labelId - 1);
-        else
-            name = QStringLiteral("class_%1").arg(labelId - 1);
-
-        // 坐标从 (img_h,img_w) 换算回原图，再裁到图内，保证 area 与画框自洽。
-        double x1 = std::clamp(double(boxes[i * 4 + 0]) * scaleX, 0.0, double(batch.origWidth));
-        double y1 = std::clamp(double(boxes[i * 4 + 1]) * scaleY, 0.0, double(batch.origHeight));
-        double x2 = std::clamp(double(boxes[i * 4 + 2]) * scaleX, 0.0, double(batch.origWidth));
-        double y2 = std::clamp(double(boxes[i * 4 + 3]) * scaleY, 0.0, double(batch.origHeight));
-
-        Detection detection;
-        detection.classId = classIdMap.value(name, labelId);
-        detection.className = name;
-        detection.labelId = labelId;
-        detection.confidence = roundTo(score, 4);
-        detection.x1 = x1;
-        detection.y1 = y1;
-        detection.x2 = x2;
-        detection.y2 = y2;
-        detection.width = x2 - x1;
-        detection.height = y2 - y1;
-        detection.area = roundTo(detection.width * detection.height, 2);
-        detection.inferenceMs = elapsedMs;
-        detections.append(detection);
-    }
-
-    std::stable_sort(detections.begin(), detections.end(),
-                     [](const Detection& a, const Detection& b) {
-                         return a.confidence > b.confidence;
-                     });
-    return detections;
+double OnnxDetector::imageThreshold() const { return impl_->config.imageThreshold; }
+QString OnnxDetector::modelDescription() const {
+    return impl_->config.pixelThreshold
+        ? QStringLiteral("AA-CLIP：融合热力图定位（像素阈值 %1）；输入须为裁剪后的焊缝图像").arg(*impl_->config.pixelThreshold,0,'f',6)
+        : QStringLiteral("AA-CLIP：未校准像素阈值，框表示异常窗口，需人工定位；输入须为裁剪后的焊缝图像");
 }
 
-}  // namespace weld
+struct OnnxDetector::WindowPrediction {
+    double score=0.;
+    QVector<float> heatmap;
+    double inferenceMs=0.;
+};
+
+QVector<Detection> OnnxDetector::detect(const QImage& image, double threshold,
+                                      const QHash<QString,int>& classIds) const {
+    const auto normalized=impl_->config.percentileNormalize ? normalizeAaClipImage(image) : image;
+    QVector<Detection> results;
+    std::unique_ptr<AaClipHeatmapFusion> fusion;
+    if(impl_->config.pixelThreshold) fusion=std::make_unique<AaClipHeatmapFusion>(normalized.size());
+    double inferenceMs=0.;
+    for(const auto& tile:aaClipTiles(normalized.size(),impl_->config.tiled)) {
+        const auto batch=preprocessAaClip(normalized.copy(tile));
+        const auto prediction=predictWindow(batch);
+        inferenceMs+=prediction.inferenceMs;
+        if(fusion) {
+            // Every window contributes, including those below the image threshold.
+            fusion->add(tile,batch,prediction.heatmap,prediction.score);
+        } else {
+            auto rows=aaClipRegions(prediction.score,prediction.heatmap,batch,impl_->config,threshold,classIds);
+            for(auto& d:rows) {
+                d.x1+=tile.x(); d.x2+=tile.x(); d.y1+=tile.y(); d.y2+=tile.y();
+                results.append(d);
+            }
+        }
+    }
+    if(fusion) results=fusion->regions(impl_->config,threshold,classIds);
+    std::stable_sort(results.begin(),results.end(),[](const Detection& a,const Detection& b){return a.confidence>b.confidence;});
+    for(auto& row:results)row.inferenceMs=inferenceMs;
+    return results;
+}
+
+QVector<Detection> OnnxDetector::detect(const PreprocessResult& batch, double threshold,
+                                      const QHash<QString,int>& classIds) const {
+    const auto prediction=predictWindow(batch);
+    auto rows=aaClipRegions(prediction.score,prediction.heatmap,batch,impl_->config,threshold,classIds);
+    for(auto& row:rows)row.inferenceMs=prediction.inferenceMs;
+    return rows;
+}
+
+OnnxDetector::WindowPrediction OnnxDetector::predictWindow(const PreprocessResult& batch) const {
+    if(!batch.aaClip || batch.canvasH!=336 || batch.canvasW!=336 ||
+       batch.images.size()!=3*336*336*int(sizeof(float)))
+        throw InferError(QStringLiteral("AA-CLIP 需要 CLIP 标准化后的 336×336 输入，请使用图像推理入口"));
+    Ort::MemoryInfo memory=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+    const int64_t shape[]={1,3,336,336};
+    auto tensor=Ort::Value::CreateTensor<float>(memory,const_cast<float*>(batch.data()),3*336*336,shape,4);
+    const char* inputNames[]={"images"};
+    const char* outputNames[]={"anomaly_score","anomaly_map"};
+    const auto start=std::chrono::steady_clock::now();
+    auto values=impl_->session->Run(Ort::RunOptions{nullptr},inputNames,&tensor,1,outputNames,2);
+    if(values.size()!=2 || !values[0].IsTensor() || !values[1].IsTensor() ||
+       values[0].GetTensorTypeAndShapeInfo().GetElementCount()!=1 ||
+       values[1].GetTensorTypeAndShapeInfo().GetElementCount()!=336*336)
+        throw InferError(QStringLiteral("AA-CLIP 推理结果形状异常"));
+    const auto* heat=values[1].GetTensorData<float>();
+    const double elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    return {values[0].GetTensorData<float>()[0],QVector<float>(heat,heat+336*336),elapsed};
+}
+
+} // namespace weld

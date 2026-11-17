@@ -149,9 +149,11 @@ ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
     spinConf_ = new QDoubleSpinBox(this);
     spinConf_->setRange(0.01, 1.0);
     spinConf_->setSingleStep(0.05);
-    spinConf_->setDecimals(2);
+    spinConf_->setDecimals(6);
+    spinConf_->setEnabled(false);
+    spinConf_->setToolTip(QStringLiteral("使用 AA-CLIP 元数据中校准的图像异常阈值"));
     spinConf_->setValue(defaultConf);
-    form->addRow(QStringLiteral("置信度阈值"), spinConf_);
+    form->addRow(QStringLiteral("图像异常阈值"), spinConf_);
 
     cmbStandard_ = new QComboBox(this);
     cmbStandard_->addItem(QStringLiteral("（不指定）"), QString());
@@ -388,7 +390,7 @@ QWidget* DetectionPage::buildDefectPanel() {
     layout->addLayout(header);
 
     tableDefects_ = new QTableWidget(0, 5, panel);
-    tableDefects_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("置信度"),
+    tableDefects_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("异常分数"),
                                              QStringLiteral("等级"), QStringLiteral("超标"),
                                              QStringLiteral("来源")});
     // 行号对读缺陷列表没有帮助，还白占一列宽度。
@@ -434,7 +436,7 @@ QWidget* DetectionPage::buildDefectPanel() {
 
 void DetectionPage::reloadSettingsIntoForm() {
     Database& db = mw_->db();
-    defaultConf_ = db.getSetting(QString::fromLatin1(kKeyConfThreshold), 0.25).toDouble();
+    defaultConf_ = mw_->detector() ? mw_->detector()->imageThreshold() : -1.0;
     defaultImageType_ =
         db.getSetting(QString::fromLatin1(kKeyImageType), QStringLiteral("X-RAY")).toString();
     defaultSourceType_ = db.getSetting(QString::fromLatin1(kKeySourceType),
@@ -452,7 +454,7 @@ void DetectionPage::setModelReady(bool ready, const QString& message) {
         imageView_->clear();
     } else if (current_ < 0) {
         // 模型就绪后把「未配置模型」这类占位文案清掉。
-        lblInfo_->setText(QStringLiteral("模型已就绪，请导入图片开始检测"));
+        lblInfo_->setText(message.isEmpty() ? QStringLiteral("AA-CLIP 已就绪，请导入裁剪后的焊缝图像") : message);
     }
 }
 
@@ -648,9 +650,7 @@ void DetectionPage::startDetect() {
     }
     refreshList();
 
-    // ⚠️ worker 只持有 detector / preprocess 的**指针**，不拥有它们。
-    //    detector 归 MainWindow（窗口活着就一直有效），preprocess 是本页
-    //    成员（比 worker 活得久）。
+    // worker 只持有 detector 指针；检测期间模型保持有效。
     // ⚠️ Repository::classNameMap() 返回 QMap<QString,qint64>，而
     //    DetectWorker 要 QHash<QString,int>（qint64 在 64 位下就是 long long，
     //    但 QMap/QHash 的模板参数不同，必须逐项转换，不能直接隐式转容器）。
@@ -659,7 +659,7 @@ void DetectionPage::startDetect() {
     for (auto it = names.cbegin(); it != names.cend(); ++it)
         classIdMap.insert(it.key(), int(it.value()));
 
-    worker_ = new DetectWorker(mw_->detector(), &preprocess_, jobs, defaultConf_,
+    worker_ = new DetectWorker(mw_->detector(), jobs, defaultConf_,
                                classIdMap);
 
     thread_ = new QThread(this);
@@ -832,7 +832,7 @@ void DetectionPage::onItemFailed(int index, const QString& fileName, const QStri
 
 void DetectionPage::onAllDone(int ok, int failed, int defectTotal) {
     progress_->setVisible(false);
-    lblProgress_->setText(QStringLiteral("完成：成功 %1 张%2，共检出 %3 个缺陷")
+    lblProgress_->setText(QStringLiteral("完成：成功 %1 张%2，共标记 %3 个异常区域")
                               .arg(ok)
                               .arg(failed > 0 ? QStringLiteral("，失败 %1 张").arg(failed)
                                               : QString())
@@ -955,7 +955,7 @@ void DetectionPage::updateInfo(const QVariantMap& record) {
     // 「暂无展示图」与「未配置模型」都是**状态提示**，不该被这行常规信息
     // 立刻冲掉 —— 但加载成功后就该被冲掉。
     lblInfo_->setText(QStringLiteral("文件：%1　|　格式：%2　|　尺寸：%3×%4　|　"
-                                     "缺陷数：%5　|　状态：%6　|　影像ID：%7")
+                                     "异常区域数：%5　|　状态：%6　|　影像ID：%7")
                           .arg(record.value(QStringLiteral("file_name")).toString(),
                                format.isEmpty() ? QStringLiteral("-") : format,
                                width.has_value() ? QString::number(*width) : QStringLiteral("-"),

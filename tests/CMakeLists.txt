@@ -13,6 +13,10 @@ enable_testing()
 find_package(Qt6 QUIET COMPONENTS Test)
 
 if(Qt6Test_FOUND)
+    add_executable(tst_aaclip tst_aaclip.cpp)
+    target_link_libraries(tst_aaclip PRIVATE weldcore Qt6::Test)
+    add_test(NAME aaclip COMMAND tst_aaclip)
+    set_tests_properties(aaclip PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # ---- 核心单测 ----
     add_executable(tst_core tst_core.cpp)
     target_link_libraries(tst_core PRIVATE weldcore Qt6::Test)

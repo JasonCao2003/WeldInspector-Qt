@@ -42,7 +42,7 @@ struct DetectJob {
 ///
 /// 典型用法（worker 必须是 QObject，moveToThread 后再调 run）：
 /// ```cpp
-/// auto* worker = new DetectWorker(&detector, &preprocess, jobs, 0.25, classIdMap);
+/// auto* worker = new DetectWorker(&detector, jobs, detector.imageThreshold(), classIdMap);
 /// worker->moveToThread(thread);
 /// connect(thread, &QThread::started, worker, &DetectWorker::run);
 /// thread->start();
@@ -53,10 +53,9 @@ class DetectWorker : public QObject {
 public:
     /// @param detector    推理器。**不持有**，必须比本 worker 活得久
     ///                    （通常由页面/窗口持有，检测期间不重建模型）。
-    /// @param preprocess  预处理器。同样不持有 —— 它是无状态的，栈上一个就够。
     /// @param jobs        本批任务。构造后不再变化。
     /// @param classIdMap  类别名 -> 1-based class_id；空则 detector 自己退化。
-    explicit DetectWorker(OnnxDetector* detector, DetectorPreprocess* preprocess,
+    explicit DetectWorker(OnnxDetector* detector,
                           QVector<DetectJob> jobs, double confThreshold,
                           QHash<QString, int> classIdMap = QHash<QString, int>(),
                           QObject* parent = nullptr);
@@ -128,7 +127,6 @@ private:
     static QString describeInAny();
 
     OnnxDetector* m_detector = nullptr;   ///< 不持有
-    DetectorPreprocess* m_preprocess = nullptr;  ///< 不持有
     QVector<DetectJob> m_jobs;
     double m_conf = 0.25;
     QHash<QString, int> m_classIdMap;

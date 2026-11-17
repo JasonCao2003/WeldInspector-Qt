@@ -44,6 +44,14 @@ double pilBilinearFilter(double x) {
     return 0.0;
 }
 
+double pilBicubicFilter(double x) {
+    x=std::abs(x);
+    // Pillow BICUBIC: Catmull-Rom (a=-0.5), with antialiasing on downsampling.
+    if(x<1.) return ((1.5*x-2.5)*x)*x+1.;
+    if(x<2.) return (((x-5.)*x+8.)*x-4.)*-.5;
+    return 0.;
+}
+
 /// 复刻 Pillow Resample.c 的 `precompute_coeffs`（filter.support = 1.0）。
 struct ResampleCoeffs {
     std::vector<int> bounds;      ///< 每个输出样本的 [begin, end) 源索引区间
@@ -51,13 +59,13 @@ struct ResampleCoeffs {
     int kSize = 0;
 };
 
-ResampleCoeffs precomputeResampleCoeffs(int inSize, int outSize) {
+ResampleCoeffs precomputeResampleCoeffs(int inSize, int outSize, bool bicubic = false) {
     ResampleCoeffs result;
     const double scale = double(inSize) / double(outSize);
     // filterscale = max(scale, 1.0)：放大时仍是 1.0，缩小时按缩放比展宽。
     double filterScale = scale;
     if (filterScale < 1.0) filterScale = 1.0;
-    const double support = 1.0 * filterScale;
+    const double support = (bicubic ? 2.0 : 1.0) * filterScale;
     result.kSize = int(std::ceil(support)) * 2 + 1;
 
     result.bounds.resize(size_t(outSize) * 2);
@@ -75,11 +83,20 @@ ResampleCoeffs precomputeResampleCoeffs(int inSize, int outSize) {
         double* k = &result.weights[size_t(xx) * size_t(result.kSize)];
         double sum = 0.0;
         for (int x = 0; x < xMax; ++x) {
-            k[x] = pilBilinearFilter((x + xMin - center + 0.5) * invFilterScale);
+            const double position=(x+xMin-center+0.5)*invFilterScale;
+            k[x] = bicubic ? pilBicubicFilter(position) : pilBilinearFilter(position);
             sum += k[x];
         }
         if (sum != 0.0) {
             for (int x = 0; x < xMax; ++x) k[x] /= sum;
+        }
+        if (bicubic) {
+            // Pillow Resample.c normalizes 8-bit coefficients to signed 22-bit
+            // fixed point before each pass. Binary fractions remain exact here.
+            // https://github.com/python-pillow/Pillow/blob/main/src/libImaging/Resample.c
+            constexpr double precision=4194304.;
+            for(int x=0;x<xMax;++x)
+                k[x]=double(int(k[x]*precision+(k[x]<0 ? -.5 : .5)))/precision;
         }
         // ⚠️ 存的是**绝对**区间 [xMin, xMin+count)，不是 [xMin, count)。
         //    PIL 内部那个减法只是它自己的局部变量写法；这里若照抄成
@@ -115,7 +132,7 @@ QSize DetectorPreprocess::targetSize(int height, int width, int minSize, int max
     return {newW, newH};
 }
 
-QImage resizeLikePilBilinear(const QImage& source, int targetWidth, int targetHeight) {
+static QImage resizeLikePil(const QImage& source, int targetWidth, int targetHeight, bool bicubic) {
     if (source.isNull() || targetWidth <= 0 || targetHeight <= 0) return {};
 
     const int srcW = source.width();
@@ -133,7 +150,7 @@ QImage resizeLikePilBilinear(const QImage& source, int targetWidth, int targetHe
     int midW = srcW;
     std::vector<uchar> mid;
     if (srcW != targetWidth) {
-        const ResampleCoeffs coeffs = precomputeResampleCoeffs(srcW, targetWidth);
+        const ResampleCoeffs coeffs = precomputeResampleCoeffs(srcW, targetWidth, bicubic);
         mid.resize(size_t(targetWidth) * size_t(srcH) * 3);
         midW = targetWidth;
         for (int y = 0; y < srcH; ++y) {
@@ -166,7 +183,7 @@ QImage resizeLikePilBilinear(const QImage& source, int targetWidth, int targetHe
     const int dstStride = out.bytesPerLine();
 
     if (srcH != targetHeight) {
-        const ResampleCoeffs coeffs = precomputeResampleCoeffs(srcH, targetHeight);
+        const ResampleCoeffs coeffs = precomputeResampleCoeffs(srcH, targetHeight, bicubic);
         for (int y = 0; y < targetHeight; ++y) {
             const int begin = coeffs.bounds[size_t(y) * 2];
             const int end = coeffs.bounds[size_t(y) * 2 + 1];
@@ -191,6 +208,14 @@ QImage resizeLikePilBilinear(const QImage& source, int targetWidth, int targetHe
         }
     }
     return out;
+}
+
+QImage resizeLikePilBilinear(const QImage& source, int width, int height) {
+    return resizeLikePil(source,width,height,false);
+}
+
+QImage resizeLikePilBicubic(const QImage& source, int width, int height) {
+    return resizeLikePil(source,width,height,true);
 }
 
 PreprocessResult DetectorPreprocess::process(const QImage& image) const {

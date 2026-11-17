@@ -106,9 +106,6 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
     }
 
     double threshold = options.detectConf;
-    if (threshold < 0.0)
-        threshold =
-            context.db->getSetting(QString::fromLatin1(kKeyConfThreshold), 0.25).toDouble();
 
     QFile file(options.detect);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -119,7 +116,7 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
     QStringList report;
     report << QStringLiteral("模型：%1").arg(onnxPath);
     report << QStringLiteral("图片：%1").arg(options.detect);
-    report << QStringLiteral("阈值：%1").arg(threshold, 0, 'f', 2);
+
 
     try {
         OnnxDetector detector(onnxPath);
@@ -127,8 +124,9 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
         report << QStringLiteral("EP  ：%1").arg(detector.providers());
 
         const DecodedImage decoded = decodeImage(file.readAll(), options.detect);
-        DetectorPreprocess preprocess;
-        const PreprocessResult batch = preprocess.process(decoded.image);
+        if (options.detectConf < 0) threshold = detector.imageThreshold();
+        report << detector.modelDescription();
+        report << QStringLiteral("AA-CLIP 图像阈值：%1").arg(threshold, 0, 'f', 6);
         // ⚠️ Repository::classNameMap() 返回 QMap<QString,qint64>，
         //    OnnxDetector::detect 要 QHash<QString,int> —— 容器模板不同，须转换。
         QHash<QString, int> classIdMap;
@@ -137,15 +135,9 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
             classIdMap.insert(it.key(), int(it.value()));
 
         const QVector<Detection> detections =
-            detector.detect(batch, threshold, classIdMap);
+            detector.detect(decoded.image, threshold, classIdMap);
 
-        report << QStringLiteral("尺寸：%1×%2 (img %3×%4, canvas %5×%6)")
-                      .arg(decoded.image.width())
-                      .arg(decoded.image.height())
-                      .arg(batch.imgW)
-                      .arg(batch.imgH)
-                      .arg(batch.canvasW)
-                      .arg(batch.canvasH);
+        report << QStringLiteral("原图尺寸：%1×%2").arg(decoded.image.width()).arg(decoded.image.height());
         report << QStringLiteral("检出：%1 个").arg(detections.size());
         for (const Detection& detection : detections) {
             report << QStringLiteral("  %1 conf=%2 box=(%3,%4,%5,%6) area=%7")

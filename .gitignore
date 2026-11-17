@@ -50,6 +50,7 @@ linux-package-out/
 # ── 第三方依赖与本机资源 ─────────────────────────────────
 # third_party/ 放的是本机预编译的 onnxruntime/Qt 等，不入库。
 third_party/
+/dependencies/
 models/
 gold/
 data/

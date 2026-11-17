@@ -13,12 +13,11 @@ constexpr const char* kLogger = "weldinspector.ui.workers";
 
 }  // namespace
 
-DetectWorker::DetectWorker(OnnxDetector* detector, DetectorPreprocess* preprocess,
+DetectWorker::DetectWorker(OnnxDetector* detector,
                            QVector<DetectJob> jobs, double confThreshold,
                            QHash<QString, int> classIdMap, QObject* parent)
     : QObject(parent),
       m_detector(detector),
-      m_preprocess(preprocess),
       m_jobs(std::move(jobs)),
       m_conf(confThreshold),
       m_classIdMap(std::move(classIdMap)) {}
@@ -34,10 +33,10 @@ bool DetectWorker::isCancelled() const {
 }
 
 QVector<Detection> DetectWorker::processOne(const DetectJob& job, DecodedImage* decodedOut) {
-    if (m_detector == nullptr || m_preprocess == nullptr) {
+    if (m_detector == nullptr) {
         // 正常流程不会走到这里（页面建 worker 时就传了）；留着是为了不给
         // nullptr 解引用。
-        throw InferError(QStringLiteral("推理器或预处理器为空"));
+        throw InferError(QStringLiteral("推理器为空"));
     }
 
     // Python: Path(job["path"]).read_bytes()。文件读不到属于「输入侧」问题，
@@ -50,8 +49,7 @@ QVector<Detection> DetectWorker::processOne(const DetectJob& job, DecodedImage* 
     const QByteArray bytes = file.readAll();
 
     *decodedOut = decodeImage(bytes, job.fileName);
-    const PreprocessResult batch = m_preprocess->process(decodedOut->image);
-    return m_detector->detect(batch, m_conf, m_classIdMap);
+    return m_detector->detect(decodedOut->image, m_conf, m_classIdMap);
 }
 
 void DetectWorker::run() {

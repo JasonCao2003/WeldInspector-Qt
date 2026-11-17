@@ -145,7 +145,7 @@ void DefectPanel::buildUi() {
     auto* groupDefects = new QGroupBox(QStringLiteral("缺陷列表"), this);
     auto* defectsLayout = new QVBoxLayout(groupDefects);
     table_ = new QTableWidget(0, 5, groupDefects);
-    table_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("置信度"), QStringLiteral("等级"),
+    table_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("异常分数"), QStringLiteral("等级"),
                                        QStringLiteral("超标"), QStringLiteral("来源")});
     table_->verticalHeader()->setVisible(false);
     table_->setSelectionBehavior(QAbstractItemView::SelectionBehavior::SelectRows);

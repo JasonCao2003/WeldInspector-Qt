@@ -1,16 +1,5 @@
-// ONNX Runtime 推理封装 —— 对应 Python 版 weldinspector/core/infer.py。
-//
-// 对外只暴露 OnnxDetector::detect：输入 PreprocessResult，输出统一成
-// 「原图坐标系的检测列表」—— 上层（评片页、复查页、任务队列）完全不需要
-// 知道 ONNX 图的坐标系细节。
-//
-// ONNX 图契约（不可更改，见 PRD 附录 B）：
-//   输入  images : float32 [1,3,H,W]  H/W 已是 32 的倍数，值域 [0,1]，RGB
-//         img_h  : int64   []        resize 后（未补零）的高
-//         img_w  : int64   []        resize 后（未补零）的宽
-//   输出  boxes  : float32 [n,4]      xyxy，位于 (img_h,img_w) 坐标系
-//         labels : int64   [n]        1-based
-//         scores : float32 [n]
+// AA-CLIP ONNX inference: normalized RGB[1,3,336,336] → anomaly_score/anomaly_map.
+// Returned regions use original image coordinates; uncalibrated maps yield window bounds.
 #pragma once
 
 #include <QHash>
@@ -32,7 +21,7 @@ struct Detection {
     int classId = 0;
     /// 模型类别名。
     QString className;
-    /// ONNX 输出的原始 label（1-based，与 class_names 下标 +1 对应）。
+    /// AA-CLIP 异常类别固定为 1，用于叠加框颜色。
     int labelId = 0;
     double confidence = 0.0;
     /// (x_min, y_min, x_max, y_max)，原图像素。
@@ -50,14 +39,7 @@ struct Detection {
     QString color() const;
 };
 
-/// 推理失败（模型加载失败 / 运行异常）。
-///
-/// ⚠️ **必须继承 `std::exception`**，理由同 `core::DecodeError`：
-///    全工程 30 多处 `catch (const std::exception&)` 靠它把异常变成用户提示，
-///    而本类早先是个「纯」类，一个都接不住。实测后果：ONNX 旁边缺
-///    `*.json` 类别 sidecar 时，`--detect` 直接 SIGABRT（退出码 134），
-///    `--output` 结果文件不写，日志只有一句「未捕获异常」。
-///    真正的错因（缺哪个文件）被 `catch (...)` 吞掉了。
+/// 推理或模型验证失败；通过 std::exception 转为 GUI/CLI 可读错误。
 class InferError : public std::exception {
 public:
     explicit InferError(QString message)
@@ -73,22 +55,25 @@ private:
 /// 包一层 Ort::Session。
 class OnnxDetector {
 public:
-    /// 从 ONNX 旁的 .json sidecar 读 class_names（导出脚本会写）。
+    /// 从同名 JSON 或 metadata.json 读取 AA-CLIP 配置。
     explicit OnnxDetector(const QString& onnxPath);
-
-    /// 显式给定类别名（sidecar 不存在时的退路）。
-    OnnxDetector(const QString& onnxPath, const QStringList& classNames);
 
     ~OnnxDetector();
     OnnxDetector(const OnnxDetector&) = delete;
     OnnxDetector& operator=(const OnnxDetector&) = delete;
 
-    /// 跑一次推理，返回按置信度降序、已过滤阈值的检测列表。
+    /// 单个已标准化窗口的推理。threshold<0 使用元数据中的图像阈值。
     ///
     /// classIdMap 是「类别名 -> 1-based class_id」；缺失的名字退化成
     /// labelId，保证不丢检测。
-    QVector<Detection> detect(const PreprocessResult& batch, double confThreshold = 0.25,
+    QVector<Detection> detect(const PreprocessResult& batch, double confThreshold = -1.0,
                               const QHash<QString, int>& classIdMap = QHash<QString, int>()) const;
+
+    /// 完整焊缝图像入口：亮度标准化、切片、CLIP 预处理、原图坐标回映。
+    QVector<Detection> detect(const QImage& image, double threshold = -1.0,
+        const QHash<QString,int>& classIdMap = {}) const;
+    double imageThreshold() const;
+    QString modelDescription() const;
 
     QStringList classNames() const { return classNames_; }
     QString onnxPath() const { return onnxPath_; }
@@ -97,6 +82,8 @@ public:
     QString providers() const;
 
 private:
+    struct WindowPrediction;
+    WindowPrediction predictWindow(const PreprocessResult& batch) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
     QString onnxPath_;

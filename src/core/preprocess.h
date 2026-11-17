@@ -39,6 +39,8 @@ struct PreprocessResult {
     int canvasW = 0;    ///< 补零后的画布宽（= images 的 W）
     int origWidth = 0;
     int origHeight = 0;
+    int padLeft = 0, padTop = 0;
+    bool aaClip = false;
 
     /// images 里第一个 float 的指针（喂 ORT 用）。
     const float* data() const {
@@ -86,5 +88,6 @@ private:
 /// 与 PIL 原生输出最多差 1 LSB（PIL 内部用定点整数运算，这里用 double），
 /// 远在 PRD 的 2/255 容差内。
 QImage resizeLikePilBilinear(const QImage& source, int targetWidth, int targetHeight);
+QImage resizeLikePilBicubic(const QImage& source, int targetWidth, int targetHeight);
 
 }  // namespace weld

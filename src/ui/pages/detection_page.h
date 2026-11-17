@@ -206,7 +206,6 @@ private:
     // -- 线程 -------------------------------------------------------------
     /// 预处理器。**必须**比 worker 活得久（worker 只存指针），
     /// 所以是成员变量。
-    DetectorPreprocess preprocess_;
     DetectWorker* worker_ = nullptr;
     QThread* thread_ = nullptr;
     double batchStarted_ = 0.0;

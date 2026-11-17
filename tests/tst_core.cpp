@@ -750,6 +750,30 @@ private slots:
         QCOMPARE(repo.listDefects(imageId).size(), 2);
     }
 
+    void unlocalizedAnomalyCannotBeAutoGraded() {
+        QTemporaryDir dir;
+        Database db(dir.filePath(QStringLiteral("t.db")));db.initSchema();
+        Repository repo(db,dir.path());seedIfEmpty(db,&repo);
+        const auto settings=db.scalar(QStringLiteral("SELECT id FROM evaluation_settings LIMIT 1")).toLongLong();
+        auto image=makeNewImage();image.settingsId=settings;
+        const auto imageId=repo.createImage(image);
+        Detection d;d.className=QStringLiteral("异常（待定位）");d.confidence=.9;
+        d.x2=1000;d.y2=1000;d.area=1000000;
+        repo.replaceAiDefects(imageId,{d},std::nullopt,QStringLiteral("1.0"),.45,1.);
+        const auto rows=repo.listDefects(imageId);
+        QCOMPARE(rows.size(),1);
+        QVERIFY(rows[0].value(QStringLiteral("severity_level")).isNull());
+        QVERIFY(rows[0].value(QStringLiteral("defect_area")).isNull());
+        const auto judged=repo.judgeImage(imageId);
+        QCOMPARE(judged.grade,QStringLiteral("待定"));
+        QVERIFY(judged.defects[0].value(QStringLiteral("length_mm")).isNull());
+        QCOMPARE(repo.getImage(imageId).value(QStringLiteral("quality_grade")).toString(),QStringLiteral("待定"));
+        const auto unconfigured=repo.createImage(makeNewImage());
+        repo.updateImage(unconfigured,{{QStringLiteral("quality_grade"),QStringLiteral("合格")}});
+        repo.replaceAiDefects(unconfigured,{d},std::nullopt,QStringLiteral("1.0"),.45,1.);
+        QCOMPARE(repo.getImage(unconfigured).value(QStringLiteral("quality_grade")).toString(),QStringLiteral("待定"));
+    }
+
     /// 人工补录的缺陷在 replace_ai_defects 时必须被保留。
     void replaceAiDefectsKeepsManualDefects() {
         QTemporaryDir dir;

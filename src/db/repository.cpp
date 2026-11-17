@@ -12,6 +12,7 @@
 #include <QRandomGenerator>
 #include <QSet>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -19,6 +20,10 @@
 
 namespace weld {
 namespace {
+
+bool pendingAnomaly(const QString& name) {
+    return name==QStringLiteral("异常（待定位）");
+}
 
 // -- QVariant ↔ std::optional ------------------------------------------------
 //
@@ -783,7 +788,7 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
                 "model_version, conf_threshold, inference_ms) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
             {imageId, classId, det.className, det.confidence, det.x1, det.y1, det.x2,
-             det.y2, det.area, QString::fromLatin1(SOURCE_AI),
+             det.y2, pendingAnomaly(det.className) ? QVariant() : QVariant(det.area), QString::fromLatin1(SOURCE_AI),
              QString::fromLatin1(DEFECT_ACTIVE), varOf(modelId), modelVersion,
              confThreshold, inferenceMs}));
     }
@@ -793,6 +798,8 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
     // AI 结果一落库就按影像所属评定配置的判据**定级并自动入库**：缺陷的
     // severity_level / is_over_limit，以及整图的 quality_grade。列表与复核页
     // 直接看到「N级」和评定结论，而不是留「未定级」等人工再判。
+    if (std::any_of(detections.cbegin(),detections.cend(),[](const Detection& d){return pendingAnomaly(d.className);}))
+        updateImage(imageId,{{QStringLiteral("quality_grade"),QStringLiteral("待定")}});
     const QVariantMap image = getImage(imageId);
     const std::optional<qint64> settingsId = optId(image.value(QStringLiteral("settings_id")));
     if (settingsId.has_value()) {
@@ -801,7 +808,9 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
         // 该影像的全部**有效**缺陷（含人工补录 / 已复核的）—— 整图等级要算全，
         // 数量类判据也按它，与 judgeImage 同一口径。
         const QVector<QVariantMap> all = listDefects(imageId);
-        const int count = all.size();
+        const int count = int(std::count_if(all.cbegin(),all.cend(),[](const QVariantMap& row){
+            return !pendingAnomaly(row.value(QStringLiteral("class_name")).toString());
+        }));
 
         // 1) 本次插入的每条 AI 缺陷：按判据定级。
         // ⚠️ 只写本次插入的行 —— 人工补录与已复核（REVIEW）的缺陷不被动，
@@ -809,6 +818,7 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
         auto judgeTx = db_.transaction();
         for (int i = 0; i < detections.size(); ++i) {
             const Detection& det = detections.at(i);
+            if (pendingAnomaly(det.className)) continue;
             const DefectMetrics metrics =
                 computeMetrics(det.x1, det.y1, det.x2, det.y2, pixelSize);
             std::optional<qint64> classId;
@@ -824,7 +834,12 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
         // 2) 整图质量等级：也自动落库（与复核页「规则建议」同一算法）。
         std::vector<Judgement> judgements;
         judgements.reserve(all.size());
+        bool hasPending=false;
         for (const QVariantMap& row : all) {
+            if (pendingAnomaly(row.value(QStringLiteral("class_name")).toString())) {
+                hasPending=true;
+                continue;
+            }
             const DefectMetrics metrics =
                 computeMetrics(row.value(QStringLiteral("x_min")).toDouble(),
                                row.value(QStringLiteral("y_min")).toDouble(),
@@ -833,7 +848,7 @@ int Repository::replaceAiDefects(qint64 imageId, const QVector<Detection>& detec
             judgements.push_back(evaluateDefect(
                 metrics, rules, optId(row.value(QStringLiteral("class_id"))), count));
         }
-        updateImage(imageId, {{QStringLiteral("quality_grade"), suggestGrade(judgements)}});
+        updateImage(imageId, {{QStringLiteral("quality_grade"), hasPending ? QStringLiteral("待定") : suggestGrade(judgements)}});
     }
 
     return detections.size();
@@ -1134,9 +1149,18 @@ JudgementResult Repository::judgeImage(qint64 imageId) {
 
     std::vector<Judgement> judgements;
     judgements.reserve(result.defects.size());
-    const int count = result.defects.size();
+    const int count = int(std::count_if(result.defects.cbegin(),result.defects.cend(),[](const QVariantMap& row){
+        return !pendingAnomaly(row.value(QStringLiteral("class_name")).toString());
+    }));
 
+    bool hasPending=false;
     for (QVariantMap& defect : result.defects) {
+        if (pendingAnomaly(defect.value(QStringLiteral("class_name")).toString())) {
+            hasPending=true;
+            for (const auto* key : {"width_mm","height_mm","area_mm2","length_mm","severity_level","is_over_limit"})
+                defect.insert(QLatin1String(key),QVariant());
+            continue;
+        }
         const DefectMetrics metrics =
             computeMetrics(defect.value(QStringLiteral("x_min")).toDouble(),
                            defect.value(QStringLiteral("y_min")).toDouble(),
@@ -1157,7 +1181,7 @@ JudgementResult Repository::judgeImage(qint64 imageId) {
         defect.insert(QStringLiteral("is_over_limit"), varOf(judgement.isOverLimit));
     }
 
-    result.grade = suggestGrade(judgements);
+    result.grade = hasPending ? QStringLiteral("待定") : suggestGrade(judgements);
     return result;
 }
 

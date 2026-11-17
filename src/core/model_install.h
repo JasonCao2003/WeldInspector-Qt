@@ -1,12 +1,4 @@
-// 模型安装 —— 对应 Python 版 weldinspector/model_install.py。
-//
-// 支持两种来源：
-//   * **本地拷贝** —— 把用户拖进来的 .onnx 复制进 models/。
-//   * **HTTP(S) 下载** —— 断点续传（Range + .part）、边下边算 SHA-256、
-//     原子改名、自动带 .json sidecar。
-//
-// 模型 393MB，不随包分发（塞进安装包会让每次启动都被杀软扫一遍，
-// 换模型还要重新出整包）。所以安装这一步是现场必经流程，必须稳。
+// 本地安装 AA-CLIP ONNX 与元数据，验证后登记激活。
 #pragma once
 
 #include <QString>
@@ -29,10 +21,10 @@ struct InstallResult {
 
 /// 安装 ONNX 模型。
 ///
-/// source 为 http(s):// 开头时走下载，否则按本地路径处理。
-/// expectedSha256 为空表示不校验；给了就必须在下载过程中核对，不匹配即删临时文件。
+/// source 为本地 ONNX 路径，同目录必须有同名 JSON 或 metadata.json。
+/// expectedSha256 非空时校验 SHA-256；失败时不覆盖已有文件。
 ///
-/// 装完自动把同名 .json sidecar 一起放进 models/，否则推理结果会是未知类别。
+/// 安装时将元数据保存为与 ONNX 同名的 .json。
 InstallResult installModel(const QString& source, const AppPaths& paths,
                            Database* db = nullptr, Repository* repo = nullptr,
                            const QString& expectedSha256 = {});
@@ -40,7 +32,7 @@ InstallResult installModel(const QString& source, const AppPaths& paths,
 /// 计算文件的 SHA-256（小写十六进制）。
 QString sha256OfFile(const QString& path, bool* ok = nullptr);
 
-/// 从 ONNX 旁的 .json 读 class_names（用于安装后登记）。读不到返回空表。
+/// 从 AA-CLIP 元数据取得异常类别（用于安装后登记）。无效时返回空表。
 QStringList classNamesFromSidecar(const QString& onnxPath);
 
 }  // namespace weld

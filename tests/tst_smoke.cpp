@@ -188,7 +188,7 @@ private slots:
             detections = makeSyntheticDetections();
         } else {
             OnnxDetector detector(modelPath);
-            QVERIFY2(!detector.classNames().isEmpty(), "sidecar 里应有 class_names");
+            QVERIFY2(!detector.classNames().isEmpty(), "AA-CLIP 应有异常类别");
             QVERIFY(!detector.providers().isEmpty());
 
             QFile file(paths_.dataDir + QLatin1Char('/') +
@@ -197,8 +197,7 @@ private slots:
             const DecodedImage decoded = decodeImage(file.readAll(),
                                                      record.value(QStringLiteral("file_name")).toString());
 
-            DetectorPreprocess preprocess;
-            detections = detector.detect(preprocess.process(decoded.image), 0.25, toClassIdHash(repo_->classNameMap()));
+            detections = detector.detect(decoded.image, -1, toClassIdHash(repo_->classNameMap()));
             qInfo("真推理完成，检出 %lld 个", detections.size());
             // 检测框必须落在原图范围内（裁剪逻辑生效）
             for (const Detection& detection : detections) {

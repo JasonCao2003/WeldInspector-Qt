@@ -20,7 +20,7 @@ inline constexpr const char* kAppVersion = "1.3.1";
 
 inline constexpr const char* kDbFileName = "weldinspector.db";
 inline constexpr const char* kLogDirName = "logs";
-inline constexpr const char* kDefaultOnnxName = "weld_detector.onnx";
+inline constexpr const char* kDefaultOnnxName = "aa_clip_best.onnx";
 
 /// 环境变量名（覆盖数据目录，优先级低于 --data-dir）。
 inline constexpr const char* kEnvDataDir = "WELDINSPECTOR_DATA_DIR";

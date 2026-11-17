@@ -93,11 +93,41 @@ scripts/build-windows.ps1
 
 ---
 
-## 三、模型文件
+## 三、模型文件（AA-CLIP）
 
-模型不进版本库（`.gitignore` 已排除 `*.onnx`）。放到数据目录下的
-`models/`，或在「设置」页导入。程序会按文件名找任意 `.onnx`
-（`AppPaths::findAnyOnnx`），不要求必须叫 `weld_detector.onnx`。
+当前推理入口只支持 AA-CLIP：输入 `images: float32[1,3,336,336]`，输出
+`anomaly_score: [1]` 和 `anomaly_map: [1,336,336]`。旧的 boxes/labels/scores
+检测模型不再支持。
+
+在设置页导入 `.onnx`，同时保留导出目录中的 `metadata.json`，或将元数据命名为
+与 ONNX 同名的 `.json`。导入时验证图、预处理参数和阈值，再保存同名元数据并激活。
+已有 `models/aa_clip_best.onnx` + `models/metadata.json` 可直接加载，无需重导出。
+
+程序按训练配置对**裁剪后的焊缝图像**进行等比 bicubic 缩放、居中补边和 CLIP
+标准化。`tiles` 模型采用短边大小的方形窗口和 25% 重叠；亮度标准化在分块前
+完成。新元数据可用 `preprocessing.intensity_normalization` 指定 `none` 或
+`full_weld_p1_p99`；兼容本次旧导出中 `training_config.data_root` 的
+`weld_shared_p1p99_` 标记。p1/p99 模型要求输入灰度焊缝图像；这不包含整张射线
+底片的自动焊缝提取。
+
+图像阈值读取 `image_threshold`，设置页显示该值；CLI 可用 `--detect-conf` 临时覆盖。
+`pixel_threshold` 非空时，每个窗口先去除补边，将浮点热力图按双线性插值
+（`align_corners=false`）回映到原图像素；重叠区域取所有覆盖窗口的平均值，
+包括图像分数较低的窗口。整图图像分数取窗口最大值，通过图像阈值后，对融合图
+统一按像素阈值做 8 连通区域提取。跨窗口的连通区域只生成一个原图坐标框，
+框分数为区域热力图峰值；它与图像筛选分数不同。没有擅自加面积过滤或形态学扩张。
+
+若 `pixel_threshold` 为 `null`，仅显示异常窗口为“异常（待定位）”，不将窗口尺寸用于自动质量评级；
+此时重叠窗口会分别显示，不能把窗口数量当作真实缺陷数量。复核完成定位、修正类别后再评定。
+像素阈值在窗口级验证集上校准；融合后的整焊缝定位效果需要另行验证，不能直接套用窗口级指标。
+这些分数是异常分数，不是经过概率校准的缺陷置信度；AA-CLIP 不直接区分气孔、裂纹等类型。
+
+```bash
+./build/weldinspector --install-model /path/to/aa_clip_best.onnx
+./build/weldinspector --detect /path/to/weld.png --model /path/to/aa_clip_best.onnx --output /path/to/result.txt
+```
+
+模型不进版本库。模型文件放在数据目录 `models/`，或通过“设置 → 模型管理”导入。
 
 ---
 
