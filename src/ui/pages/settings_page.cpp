@@ -147,8 +147,8 @@ void SettingsPage::buildUi() {
     spinConf_->setSingleStep(0.05);
     spinConf_->setDecimals(6);
     spinConf_->setEnabled(false);
-    spinConf_->setToolTip(QStringLiteral("AA-CLIP 使用导出元数据中的图像阈值"));
-    runtimeForm->addRow(QStringLiteral("AA-CLIP 图像阈值"), spinConf_);
+    spinConf_->setToolTip(QStringLiteral("Faster R-CNN 使用置信度阈值，AA-CLIP 使用校准的图像阈值"));
+    runtimeForm->addRow(QStringLiteral("检测阈值"), spinConf_);
 
     comboSourceType_ = new QComboBox(runtimeBox);
     comboSourceType_->setEditable(true);
@@ -504,7 +504,7 @@ void SettingsPage::reloadModels() {
 
 void SettingsPage::onImportModel() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("选择 ONNX 模型"), mw_->paths().modelsDir,
+        this, QStringLiteral("选择焊缝定位或缺陷检测 ONNX 模型"), mw_->paths().modelsDir,
         QStringLiteral("ONNX (*.onnx)"));
     if (path.isEmpty()) return;
 
@@ -514,6 +514,10 @@ void SettingsPage::onImportModel() {
         return;
     }
     QString message;
+    if (result.locator) {
+        QMessageBox::information(this,QStringLiteral("导入成功"),QStringLiteral("已安装焊缝定位模型。当前缺陷模型不变，请在检测页勾选“先定位焊缝”。"));
+        return;
+    }
     if(!mw_->loadDetector(result.installedPath,&message)) {
         QMessageBox::critical(this,QStringLiteral("加载失败"),message);
         return;

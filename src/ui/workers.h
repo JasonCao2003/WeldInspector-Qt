@@ -60,6 +60,7 @@ public:
                           QHash<QString, int> classIdMap = QHash<QString, int>(),
                           QObject* parent = nullptr);
     ~DetectWorker() override;
+    void setLocatorPath(const QString& path) { locatorPath_ = path; }
 
     // -- 线程控制 --------------------------------------------------------
 
@@ -126,6 +127,8 @@ private:
     /// installCrashHandlers 装的那个 handler 里）。
     static QString describeInAny();
 
+    QString locatorPath_;
+    std::unique_ptr<class WeldLocator> locator_;
     OnnxDetector* m_detector = nullptr;   ///< 不持有
     QVector<DetectJob> m_jobs;
     double m_conf = 0.25;

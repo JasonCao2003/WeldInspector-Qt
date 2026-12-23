@@ -26,12 +26,13 @@ QString cliHelp() {
         "  --selftest-json <文件>  自检结果写入 JSON 文件\n"
         "\n"
         "模型\n"
-        "  --install-model <路径>      安装 AA-CLIP ONNX 及同目录元数据\n"
+        "  --install-model <路径>      安装 Faster R-CNN 或 AA-CLIP ONNX 及同目录元数据\n"
         "  --model-sha256 <哈希>      校验模型（不匹配则拒绝安装）\n"
         "\n"
         "无界面推理\n"
+        "  --cropped                已裁焊缝图，跳过焊缝定位\n"
         "  --detect <图片>          对单张图片跑一次推理，不启动界面\n"
-        "  --detect-conf <0~1>      图像异常阈值（默认取模型元数据）\n"
+        "  --detect-conf <0~1>      检测阈值（默认由模型决定）\n"
         "  --model <文件|目录>      指定推理用模型（默认按设置项解析）\n"
         "\n"
         "输出\n"
@@ -105,6 +106,8 @@ CliOptions parseCli(const QStringList& arguments) {
                 return options;
             }
             options.gui = false;
+        } else if (arg == QLatin1String("--cropped")) {
+            options.cropped = true;
         } else if (arg == QLatin1String("--detect")) {
             if (!takeValue(i, arg, &options.detect, &error)) {
                 options.error = error;

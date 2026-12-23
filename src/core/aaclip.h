@@ -20,6 +20,13 @@ struct AaClipConfig {
     QString className() const;
 };
 
+struct ModelConfig {
+    QStringList classes;
+    std::optional<AaClipConfig> clip;
+    double threshold() const { return clip ? clip->imageThreshold : 0.5; }
+    static ModelConfig fromJson(const QJsonObject& metadata);
+};
+
 QVector<QRect> aaClipTiles(QSize size, bool tiled);
 QImage normalizeAaClipImage(const QImage& image);
 PreprocessResult preprocessAaClip(const QImage& image);

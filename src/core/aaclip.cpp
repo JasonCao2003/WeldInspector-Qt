@@ -35,30 +35,48 @@ double thresholdValue(const QJsonValue& value, const char* name) {
 QJsonObject readModelMetadata(const QString& onnxPath) {
     QFile file(metadataPath(onnxPath));
     if (!file.open(QIODevice::ReadOnly))
-        throw InferError(QStringLiteral("找不到 AA-CLIP 元数据：请将同名 .json 或导出的 metadata.json 与 ONNX 放在一起"));
+        throw InferError(QStringLiteral("找不到模型元数据：请将同名 .json 或导出的 metadata.json 与 ONNX 放在一起"));
     QJsonParseError error;
     const auto doc=QJsonDocument::fromJson(file.readAll(), &error);
     if (error.error!=QJsonParseError::NoError || !doc.isObject())
-        throw InferError(QStringLiteral("AA-CLIP 元数据 JSON 无效：%1").arg(file.fileName()));
+        throw InferError(QStringLiteral("模型元数据 JSON 无效：%1").arg(file.fileName()));
     return doc.object();
 }
 
 bool copyModelMetadata(const QString& sourceOnnx, const QString& targetOnnx, QString* error) {
     try {
         const auto metadata=readModelMetadata(sourceOnnx);
-        AaClipConfig::fromJson(metadata);
+        ModelConfig::fromJson(metadata);
         const QFileInfo info(targetOnnx);
         const auto target=info.absolutePath()+QLatin1Char('/')+info.completeBaseName()+QStringLiteral(".json");
         if (QFileInfo(metadataPath(sourceOnnx)).absoluteFilePath()==QFileInfo(target).absoluteFilePath()) return true;
         QSaveFile file(target);
         const auto bytes=QJsonDocument(metadata).toJson();
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())
-            throw InferError(QStringLiteral("保存 AA-CLIP 元数据失败：%1").arg(target));
+            throw InferError(QStringLiteral("保存模型元数据失败：%1").arg(target));
         return true;
     } catch (const std::exception& e) {
         if (error) *error=QString::fromUtf8(e.what());
         return false;
     }
+}
+
+ModelConfig ModelConfig::fromJson(const QJsonObject& meta) {
+    ModelConfig result;
+    if (meta.value("model_type").toString() == "faster_rcnn") {
+        for (const auto& value : meta.value("class_names").toArray()) {
+            const auto name = value.toString().trimmed();
+            if (name.isEmpty() || result.classes.contains(name))
+                throw InferError(QStringLiteral("Faster R-CNN 类别名不能为空或重复"));
+            result.classes.append(name);
+        }
+        if (result.classes.isEmpty())
+            throw InferError(QStringLiteral("Faster R-CNN 需要非空的 class_names 数组"));
+    } else {
+        result.clip = AaClipConfig::fromJson(meta);
+        result.classes = {result.clip->className()};
+    }
+    return result;
 }
 
 AaClipConfig AaClipConfig::fromJson(const QJsonObject& meta) {

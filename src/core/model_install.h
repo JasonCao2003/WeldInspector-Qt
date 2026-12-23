@@ -1,4 +1,4 @@
-// 本地安装 AA-CLIP ONNX 与元数据，验证后登记激活。
+// 安装定位模型或缺陷模型，只有缺陷模型登记为当前模型。
 #pragma once
 
 #include <QString>
@@ -13,6 +13,7 @@ class Database;
 /// 安装结果。
 struct InstallResult {
     bool ok = false;
+    bool locator = false;
     QString installedPath;  ///< 装好后的绝对路径
     qint64 bytes = 0;
     QString sha256;

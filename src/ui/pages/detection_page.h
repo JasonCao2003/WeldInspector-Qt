@@ -179,6 +179,7 @@ private:
     // -- 控件 -------------------------------------------------------------
     QPushButton* btnImport_ = nullptr;
     QPushButton* btnClear_ = nullptr;
+    QCheckBox* locateWelds_ = nullptr;
     QPushButton* btnDetect_ = nullptr;
     QPushButton* btnCancel_ = nullptr;
     QPushButton* btnReview_ = nullptr;

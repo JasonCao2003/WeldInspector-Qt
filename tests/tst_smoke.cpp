@@ -46,17 +46,17 @@ private:
     /// 造一张有结构的合成射线底片：白底 + 几个深色方块（模拟缺陷）。
     static QByteArray makeSyntheticFilm(int width, int height) {
         QImage image(width, height, QImage::Format_RGB888);
-        image.fill(QColor(238, 236, 230));
+        image.fill(QColor(236, 236, 236));
         QPainter painter(&image);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(40, 38, 35));
+        painter.setBrush(QColor(38, 38, 38));
         for (int i = 0; i < 4; ++i) {
             const int x = 60 + i * (width / 6);
             const int y = 80 + (i % 2) * (height / 3);
             painter.drawRect(x, y, 34 + i * 6, 22 + i * 4);
         }
         // 一条焊缝暗带
-        painter.setBrush(QColor(70, 68, 64));
+        painter.setBrush(QColor(68, 68, 68));
         painter.drawRect(0, height / 2 - 10, width, 20);
         painter.end();
 
@@ -289,6 +289,11 @@ private slots:
         const qint64 imageId = repo_->listImages().value(0)
                                    .value(QStringLiteral("image_id")).toLongLong();
 
+        // 真模型可能在合成底片上检出零个缺陷。独立构造评定样本，推理落库已在 step5 验证。
+        const auto samples = makeSyntheticDetections();
+        QCOMPARE(repo_->replaceAiDefects(imageId, samples, std::nullopt,
+                                         QStringLiteral("fixture"), 0.25, 120.0), samples.size());
+        QCOMPARE(repo_->refreshDefectCount(imageId), samples.size());
         // 先选一份评定配置，否则没有规则可跑
         repo_->updateImage(imageId, QVariantMap{{QStringLiteral("settings_id"), 1}});
         const QVector<QVariantMap> defects = repo_->judgeImage(imageId).defects;

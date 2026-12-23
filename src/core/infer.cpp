@@ -77,7 +77,8 @@ struct OnnxDetector::Impl {
     std::unique_ptr<Ort::Session> session;
     /// 本次实际生效的 EP 名称（日志 / 自检要看「这台机器是不是真在用 GPU」）。
     QStringList providers;
-    AaClipConfig config;
+    ModelConfig model;
+    int heightRank = -1, widthRank = -1;
 };
 
 namespace {
@@ -182,8 +183,8 @@ QStringList createSession(const QString& onnxPath, int intraOpThreads) {
 
 OnnxDetector::OnnxDetector(const QString& onnxPath)
     : impl_(std::make_unique<Impl>()), onnxPath_(QFileInfo(onnxPath).absoluteFilePath()) {
-    impl_->config = AaClipConfig::fromJson(readModelMetadata(onnxPath_));
-    classNames_ = {impl_->config.className()};
+    impl_->model = ModelConfig::fromJson(readModelMetadata(onnxPath_));
+    classNames_ = impl_->model.classes;
     impl_->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_ERROR, "weldinspector");
     const auto providers = buildProviderSet();
     Ort::SessionOptions options;
@@ -192,6 +193,41 @@ OnnxDetector::OnnxDetector(const QString& onnxPath)
     impl_->session = std::make_unique<Ort::Session>(*impl_->env, toOrtPath(onnxPath_).c_str(), options);
     auto& session = *impl_->session;
     Ort::AllocatorWithDefaultOptions allocator;
+    if (!impl_->model.clip) {
+        bool images = false;
+        for (size_t i=0; i<session.GetInputCount(); ++i) {
+            const std::string name = session.GetInputNameAllocated(i, allocator).get();
+            auto type = session.GetInputTypeInfo(i);
+            auto info = type.GetTensorTypeAndShapeInfo();
+            auto shape = info.GetShape();
+            if (name=="images" && info.GetElementType()==kTensorType && shape.size()==4 &&
+                (shape[0]==1 || shape[0]<0) && shape[1]==3 && shape[2]<0 && shape[3]<0) {
+                images = true;
+            } else if ((name=="img_h" || name=="img_w") &&
+                       info.GetElementType()==ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 &&
+                       (shape.empty() || (shape.size()==1 && shape[0]<=1))) {
+                (name=="img_h" ? impl_->heightRank : impl_->widthRank) = int(shape.size());
+            } else {
+                throw InferError(QStringLiteral("Faster R-CNN 输入不兼容：%1").arg(QString::fromStdString(name)));
+            }
+        }
+        if (!images || (impl_->heightRank<0)!=(impl_->widthRank<0))
+            throw InferError(QStringLiteral("Faster R-CNN 需要动态尺寸 images 和可选的 img_h、img_w 对"));
+        QSet<QString> required{"boxes","labels","scores"};
+        for (size_t i=0; i<session.GetOutputCount(); ++i) {
+            const auto name = QString::fromUtf8(session.GetOutputNameAllocated(i, allocator).get());
+            auto type = session.GetOutputTypeInfo(i);
+            auto info = type.GetTensorTypeAndShapeInfo();
+            auto shape = info.GetShape();
+            if (!required.remove(name) ||
+                info.GetElementType()!=(name=="labels" ? ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 : kTensorType) ||
+                (name=="boxes" ? (shape.size()!=2 || (shape[1]>=0 && shape[1]!=4)) : shape.size()!=1))
+                throw InferError(QStringLiteral("Faster R-CNN 输出不兼容：%1").arg(name));
+        }
+        if (!required.isEmpty())
+            throw InferError(QStringLiteral("Faster R-CNN 需要 boxes、labels、scores 输出"));
+        return;
+    }
     if (session.GetInputCount()!=1 || session.GetOutputCount()!=2 ||
         std::string(session.GetInputNameAllocated(0,allocator).get())!="images")
         throw InferError(QStringLiteral("只支持 AA-CLIP 模型（images → anomaly_score / anomaly_map）"));
@@ -216,11 +252,12 @@ OnnxDetector::OnnxDetector(const QString& onnxPath)
 
 OnnxDetector::~OnnxDetector() = default;
 QString OnnxDetector::providers() const { return impl_->providers.join(QLatin1Char(',')); }
-double OnnxDetector::imageThreshold() const { return impl_->config.imageThreshold; }
+double OnnxDetector::imageThreshold() const { return impl_->model.threshold(); }
 QString OnnxDetector::modelDescription() const {
-    return impl_->config.pixelThreshold
-        ? QStringLiteral("AA-CLIP：融合热力图定位（像素阈值 %1）；输入须为裁剪后的焊缝图像").arg(*impl_->config.pixelThreshold,0,'f',6)
-        : QStringLiteral("AA-CLIP：未校准像素阈值，框表示异常窗口，需人工定位；输入须为裁剪后的焊缝图像");
+    if (!impl_->model.clip) return QStringLiteral("Faster R-CNN：%1 类缺陷，置信度阈值 %2").arg(classNames_.size()).arg(imageThreshold());
+    return impl_->model.clip->pixelThreshold
+        ? QStringLiteral("AA-CLIP：融合热力图定位（像素阈值 %1）").arg(*impl_->model.clip->pixelThreshold,0,'f',6)
+        : QStringLiteral("AA-CLIP：未校准像素阈值，框表示异常窗口，需人工定位");
 }
 
 struct OnnxDetector::WindowPrediction {
@@ -231,12 +268,13 @@ struct OnnxDetector::WindowPrediction {
 
 QVector<Detection> OnnxDetector::detect(const QImage& image, double threshold,
                                       const QHash<QString,int>& classIds) const {
-    const auto normalized=impl_->config.percentileNormalize ? normalizeAaClipImage(image) : image;
+    if (!impl_->model.clip) return detect(DetectorPreprocess().process(image), threshold, classIds);
+    const auto normalized=impl_->model.clip->percentileNormalize ? normalizeAaClipImage(image) : image;
     QVector<Detection> results;
     std::unique_ptr<AaClipHeatmapFusion> fusion;
-    if(impl_->config.pixelThreshold) fusion=std::make_unique<AaClipHeatmapFusion>(normalized.size());
+    if(impl_->model.clip->pixelThreshold) fusion=std::make_unique<AaClipHeatmapFusion>(normalized.size());
     double inferenceMs=0.;
-    for(const auto& tile:aaClipTiles(normalized.size(),impl_->config.tiled)) {
+    for(const auto& tile:aaClipTiles(normalized.size(),impl_->model.clip->tiled)) {
         const auto batch=preprocessAaClip(normalized.copy(tile));
         const auto prediction=predictWindow(batch);
         inferenceMs+=prediction.inferenceMs;
@@ -244,14 +282,14 @@ QVector<Detection> OnnxDetector::detect(const QImage& image, double threshold,
             // Every window contributes, including those below the image threshold.
             fusion->add(tile,batch,prediction.heatmap,prediction.score);
         } else {
-            auto rows=aaClipRegions(prediction.score,prediction.heatmap,batch,impl_->config,threshold,classIds);
+            auto rows=aaClipRegions(prediction.score,prediction.heatmap,batch,*impl_->model.clip,threshold,classIds);
             for(auto& d:rows) {
                 d.x1+=tile.x(); d.x2+=tile.x(); d.y1+=tile.y(); d.y2+=tile.y();
                 results.append(d);
             }
         }
     }
-    if(fusion) results=fusion->regions(impl_->config,threshold,classIds);
+    if(fusion) results=fusion->regions(*impl_->model.clip,threshold,classIds);
     std::stable_sort(results.begin(),results.end(),[](const Detection& a,const Detection& b){return a.confidence>b.confidence;});
     for(auto& row:results)row.inferenceMs=inferenceMs;
     return results;
@@ -259,8 +297,9 @@ QVector<Detection> OnnxDetector::detect(const QImage& image, double threshold,
 
 QVector<Detection> OnnxDetector::detect(const PreprocessResult& batch, double threshold,
                                       const QHash<QString,int>& classIds) const {
+    if (!impl_->model.clip) return detectFaster(batch, threshold<0 ? imageThreshold() : threshold, classIds);
     const auto prediction=predictWindow(batch);
-    auto rows=aaClipRegions(prediction.score,prediction.heatmap,batch,impl_->config,threshold,classIds);
+    auto rows=aaClipRegions(prediction.score,prediction.heatmap,batch,*impl_->model.clip,threshold,classIds);
     for(auto& row:rows)row.inferenceMs=prediction.inferenceMs;
     return rows;
 }
@@ -285,4 +324,109 @@ OnnxDetector::WindowPrediction OnnxDetector::predictWindow(const PreprocessResul
     return {values[0].GetTensorData<float>()[0],QVector<float>(heat,heat+336*336),elapsed};
 }
 
-} // namespace weld
+QVector<Detection> OnnxDetector::detectFaster(const PreprocessResult& batch, double confThreshold,
+                                       const QHash<QString, int>& classIdMap) const {
+    if (!impl_ || !impl_->session) {
+        throw InferError(QStringLiteral("模型未加载"));
+    }
+    Ort::Session& session = *impl_->session;
+    if (batch.aaClip || batch.imgH<=0 || batch.imgW<=0 || batch.images.size()!=batch.tensorBytes)
+        throw InferError(QStringLiteral("无效的 Faster R-CNN 输入"));
+    // 1.30 的 CreateTensor 重载要显式 MemoryInfo；输入一律在 CPU 内存里。
+    Ort::MemoryInfo memoryInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+
+    // --- 组装输入 ---
+    std::vector<Ort::Value> inputs;
+    std::vector<const char*> inputNames;
+
+    const int64_t shape[4] = {1, 3, batch.canvasH, batch.canvasW};
+    inputs.push_back(Ort::Value::CreateTensor<float>(memoryInfo,
+                                                    const_cast<float*>(batch.data()),
+                                                    size_t(batch.tensorBytes / sizeof(float)),
+                                                    shape, 4));
+    inputNames.push_back("images");
+
+    const int64_t one = 1;
+    int64_t h = batch.imgH, w = batch.imgW;
+    if (impl_->heightRank >= 0) {
+        inputs.push_back(Ort::Value::CreateTensor<int64_t>(memoryInfo, &h, 1, &one, impl_->heightRank));
+        inputs.push_back(Ort::Value::CreateTensor<int64_t>(memoryInfo, &w, 1, &one, impl_->widthRank));
+        inputNames.push_back("img_h");
+        inputNames.push_back("img_w");
+    }
+    const char* outputNames[3] = {"boxes", "labels", "scores"};
+
+    auto runStart = std::chrono::steady_clock::now();
+    auto outputs = session.Run(Ort::RunOptions{nullptr}, inputNames.data(), inputs.data(),
+                               inputs.size(), outputNames, 3);
+    const double elapsedMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - runStart)
+            .count();
+
+    if (outputs.size() < 3) {
+        throw InferError(QStringLiteral("ONNX 输出个数异常：期望 3（boxes/labels/scores），"
+                                        "实际 %1")
+                             .arg(int(outputs.size())));
+    }
+
+    // session.Run 按 get_outputs() 顺序返回，所以靠下标配名字。
+    const float* boxes = outputs[0].GetTensorData<float>();
+    const int64_t* labels = outputs[1].GetTensorData<int64_t>();
+    const float* scores = outputs[2].GetTensorData<float>();
+
+    const size_t boxCount = outputs[0].GetTensorTypeAndShapeInfo().GetElementCount();
+    const size_t labelCount = outputs[1].GetTensorTypeAndShapeInfo().GetElementCount();
+    const size_t scoreCount = outputs[2].GetTensorTypeAndShapeInfo().GetElementCount();
+    if (boxCount != 4*labelCount || labelCount != scoreCount ||
+        outputs[0].GetTensorTypeAndShapeInfo().GetShape()[1]!=4)
+        throw InferError(QStringLiteral("Faster R-CNN 输出数量不一致"));
+    const size_t count = labelCount;
+
+    const double scaleX = batch.scaleX();
+    const double scaleY = batch.scaleY();
+
+    QVector<Detection> detections;
+    detections.reserve(int(count));
+    for (size_t i = 0; i < count; ++i) {
+        const double score = double(scores[i]);
+        if (!std::isfinite(score) || score < confThreshold) continue;
+
+        const int labelId = int(labels[i]);
+        // ONNX 的 label 是 1-based；越界（理论上不该发生）时兜底成 class_N 风格。
+        QString name;
+        if (labelId >= 1 && labelId <= int(classNames_.size()))
+            name = classNames_.at(labelId - 1);
+        else
+            name = QStringLiteral("class_%1").arg(labelId - 1);
+
+        // 坐标从 (img_h,img_w) 换算回原图，再裁到图内，保证 area 与画框自洽。
+        double x1 = std::clamp(double(boxes[i * 4 + 0]) * scaleX, 0.0, double(batch.origWidth));
+        double y1 = std::clamp(double(boxes[i * 4 + 1]) * scaleY, 0.0, double(batch.origHeight));
+        double x2 = std::clamp(double(boxes[i * 4 + 2]) * scaleX, 0.0, double(batch.origWidth));
+        double y2 = std::clamp(double(boxes[i * 4 + 3]) * scaleY, 0.0, double(batch.origHeight));
+
+        if (!(x2>x1 && y2>y1)) continue;
+        Detection detection;
+        detection.classId = classIdMap.value(name, labelId);
+        detection.className = name;
+        detection.labelId = labelId;
+        detection.confidence = score;
+        detection.x1 = x1;
+        detection.y1 = y1;
+        detection.x2 = x2;
+        detection.y2 = y2;
+        detection.width = x2 - x1;
+        detection.height = y2 - y1;
+        detection.area = detection.width * detection.height;
+        detection.inferenceMs = elapsedMs;
+        detections.append(detection);
+    }
+
+    std::stable_sort(detections.begin(), detections.end(),
+                     [](const Detection& a, const Detection& b) {
+                         return a.confidence > b.confidence;
+                     });
+    return detections;
+}
+
+}  // namespace weld

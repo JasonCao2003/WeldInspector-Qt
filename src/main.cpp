@@ -23,6 +23,7 @@
 #include "app/paths.h"
 #include "core/decode.h"
 #include "core/infer.h"
+#include "core/weld_locator.h"
 #include "core/labelme_json.h"
 #include "core/model_install.h"
 #include "core/preprocess.h"
@@ -126,7 +127,7 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
         const DecodedImage decoded = decodeImage(file.readAll(), options.detect);
         if (options.detectConf < 0) threshold = detector.imageThreshold();
         report << detector.modelDescription();
-        report << QStringLiteral("AA-CLIP 图像阈值：%1").arg(threshold, 0, 'f', 6);
+        report << QStringLiteral("检测阈值：%1").arg(threshold, 0, 'f', 6);
         // ⚠️ Repository::classNameMap() 返回 QMap<QString,qint64>，
         //    OnnxDetector::detect 要 QHash<QString,int> —— 容器模板不同，须转换。
         QHash<QString, int> classIdMap;
@@ -134,14 +135,24 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
         for (auto it = names.cbegin(); it != names.cend(); ++it)
             classIdMap.insert(it.key(), int(it.value()));
 
-        const QVector<Detection> detections =
+        QVector<Detection> detections;
+        const auto locatorPath=paths.resolveOnnx("weld_obb.onnx");
+        if (!options.cropped && !locatorPath.isEmpty()) {
+            WeldLocator locator(locatorPath);
+            int count=0;
+            detections=locator.detect(decoded.image,detector,threshold,classIdMap,&count);
+            report << QStringLiteral("定位焊缝：%1 条").arg(count);
+        } else {
+            report << QStringLiteral("已裁图模式，跳过焊缝定位");
+            detections =
             detector.detect(decoded.image, threshold, classIdMap);
+        }
 
         report << QStringLiteral("原图尺寸：%1×%2").arg(decoded.image.width()).arg(decoded.image.height());
         report << QStringLiteral("检出：%1 个").arg(detections.size());
         for (const Detection& detection : detections) {
             report << QStringLiteral("  %1 conf=%2 box=(%3,%4,%5,%6) area=%7")
-                          .arg(detection.className)
+                          .arg(detection.weldIndex ? QStringLiteral("焊缝 %1 ").arg(detection.weldIndex)+detection.className : detection.className)
                           .arg(detection.confidence, 0, 'f', 4)
                           .arg(detection.x1, 0, 'f', 1)
                           .arg(detection.y1, 0, 'f', 1)

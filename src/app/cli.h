@@ -43,6 +43,7 @@ struct CliOptions {
     QString detect;
     double detectConf = -1.0;
     QString detectModel;
+    bool cropped = false;
 
     bool version = false;
     bool help = false;

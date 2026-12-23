@@ -1,9 +1,11 @@
 #include <QtTest>
 #include <QJsonArray>
 #include <QTemporaryDir>
+#include <QPainter>
 #include <QCryptographicHash>
 #include "core/aaclip.h"
 #include "core/model_install.h"
+#include "core/weld_locator.h"
 #include "app/paths.h"
 
 using namespace weld;
@@ -23,6 +25,75 @@ class AaClipTest : public QObject {
                     {"std",QJsonArray{.26862954,.26130258,.27577711}}}}};
     }
 private slots:
+    void fullImagePipeline() {
+        const auto modelDir=qEnvironmentVariable("WELD_PIPELINE_TEST_MODELS");
+        const auto sample=qEnvironmentVariable("WELD_PIPELINE_TEST_IMAGE");
+        if(modelDir.isEmpty() || sample.isEmpty()) QSKIP("Optional two-weld integration fixture");
+        const QImage source(sample);
+        QVERIFY(!source.isNull());
+        const bool horizontal=source.width()>=source.height();
+        const QPoint offset(horizontal ? source.width() : 0, horizontal ? 0 : source.height());
+        QImage pair(source.width()+offset.x(),source.height()+offset.y(),QImage::Format_RGB32);
+        QPainter painter(&pair);
+        painter.drawImage(QPoint(),source);
+        painter.drawImage(offset,source);
+        painter.end();
+        WeldLocator locator(modelDir+"/weld_obb.onnx");
+        OnnxDetector detector(modelDir+"/faster_rcnn_best.onnx");
+        int count=0;
+        const auto results=locator.detect(pair,detector,-1,{},&count);
+        QCOMPARE(count,2);
+        QSet<int> seams;
+        bool first=false,second=false;
+        for(const auto& d:results) {
+            seams.insert(d.weldIndex);
+            QVERIFY(d.x1>=0 && d.y1>=0 && d.x2<=pair.width() && d.y2<=pair.height());
+            first |= horizontal ? d.x2<source.width() : d.y2<source.height();
+            second |= horizontal ? d.x1>source.width() : d.y1>source.height();
+        }
+        QCOMPARE(seams.size(),2);
+        QVERIFY(first && second);
+        QImage blank(512,512,QImage::Format_Grayscale8);
+        blank.fill(0);
+        QVERIFY_EXCEPTION_THROWN(locator.detect(blank,detector,-1,{},&count),InferError);
+        QCOMPARE(count,0);
+    }
+    void multipleWeldsAndInverseMapping() {
+        // 80x40 -> 32x16, with eight padding rows above and below.
+        const float boxes[] = {8,8,24, 16,16,16, 8,8,8, 4,4,4,
+                               .9f,.8f,.7f, 0,0,1.5707963f};
+        const auto regions=decodeWelds(boxes,3,{80,40},32,.25,.7);
+        QCOMPARE(regions.size(),2);
+        QCOMPARE(regions[0].size,QSize(20,10));
+        QCOMPARE(regions[1].size,QSize(20,10));
+        QImage gray(80,40,QImage::Format_Grayscale8);
+        gray.fill(127);
+        QCOMPARE(regions[0].crop(gray).size(),QSize(20,10));
+        Detection d;
+        d.x2=19; d.y2=9;
+        QVERIFY(regions[0].mapDetection(d,gray.size()));
+        QCOMPARE(d.x1,10.);
+        QCOMPARE(d.y1,15.);
+        QCOMPARE(d.x2,30.);
+        QCOMPARE(d.y2,25.);
+        d.x1=d.y1=0; d.x2=19; d.y2=9;
+        QVERIFY(regions[1].mapDetection(d,gray.size()));
+        QVERIFY(std::abs(d.x1-55)<.001 && std::abs(d.y1-10)<.001);
+        QVERIFY(decodeWelds(boxes,3,gray.size(),32,.99,.7).isEmpty());
+    }
+    void fasterMetadata() {
+        QJsonObject meta{{"model_type", "faster_rcnn"},
+                         {"class_names", QJsonArray{"crack", "lack_of_fusion"}}};
+        const auto model = ModelConfig::fromJson(meta);
+        QVERIFY(!model.clip);
+        QCOMPARE(model.threshold(), 0.5);
+        QCOMPARE(model.classes, QStringList({"crack", "lack_of_fusion"}));
+        meta["class_names"] = QJsonArray{"crack", "crack"};
+        QVERIFY_EXCEPTION_THROWN(ModelConfig::fromJson(meta), InferError);
+        meta.remove("class_names");
+        QVERIFY_EXCEPTION_THROWN(ModelConfig::fromJson(meta), InferError);
+    }
+
     void metadataFallbackAndMissingThreshold() {
         QTemporaryDir dir;
         QFile f(dir.filePath("metadata.json"));

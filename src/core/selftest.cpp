@@ -204,8 +204,8 @@ Check checkModel(const AppPaths& paths, Database* db) {
     const qint64 sizeMb = info.size() / 1024 / 1024;
     QString note;
     try {
-        const auto config=AaClipConfig::fromJson(readModelMetadata(found));
-        note=config.pixelThreshold ? QStringLiteral("（AA-CLIP，已配置像素阈值）")
+        const auto config=ModelConfig::fromJson(readModelMetadata(found));
+        note=!config.clip ? QStringLiteral("（Faster R-CNN）") : config.clip->pixelThreshold ? QStringLiteral("（AA-CLIP，已配置像素阈值）")
                                    : QStringLiteral("（AA-CLIP，异常窗口待人工定位）");
     } catch (const std::exception& error) {
         return {QStringLiteral("模型权重"),false,QString::fromUtf8(error.what())};

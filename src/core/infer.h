@@ -1,4 +1,4 @@
-// AA-CLIP ONNX inference: normalized RGB[1,3,336,336] → anomaly_score/anomaly_map.
+// AA-CLIP and Faster R-CNN ONNX inference.
 // Returned regions use original image coordinates; uncalibrated maps yield window bounds.
 #pragma once
 
@@ -30,6 +30,7 @@ struct Detection {
     double height = 0.0;
     double area = 0.0;
     double inferenceMs = 0.0;
+    int weldIndex = 0; // 1-based within this image, 0 for pre-cropped input
 
     /// 按 labelId 取画框颜色（与 Web 端 DEFECT_COLORS 同一套色，
     /// 按类别下标轮转而不是按类别名 —— 后端加类别时不用补色板）。
@@ -55,7 +56,7 @@ private:
 /// 包一层 Ort::Session。
 class OnnxDetector {
 public:
-    /// 从同名 JSON 或 metadata.json 读取 AA-CLIP 配置。
+    /// 从同名 JSON 或 metadata.json 读取模型配置。
     explicit OnnxDetector(const QString& onnxPath);
 
     ~OnnxDetector();
@@ -83,6 +84,7 @@ public:
 
 private:
     struct WindowPrediction;
+    QVector<Detection> detectFaster(const PreprocessResult&, double, const QHash<QString,int>&) const;
     WindowPrediction predictWindow(const PreprocessResult& batch) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;

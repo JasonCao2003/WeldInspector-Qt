@@ -93,9 +93,27 @@ scripts/build-windows.ps1
 
 ---
 
-## 三、模型文件（AA-CLIP）
+## 三、模型文件（Faster R-CNN 和 AA-CLIP）
 
-当前推理入口只支持 AA-CLIP：输入 `images: float32[1,3,336,336]`，输出
+将 ONNX 和同名 JSON 放在一起，在模型管理中选择 ONNX。程序优先读取同名 JSON，缺失时尝试同目录的 `metadata.json`。
+
+### 全图焊缝定位
+
+在模型管理中分别导入 `weld_obb.onnx` 和缺陷检测模型，各自配套同名 JSON。
+定位模型单独保存，不占用当前缺陷模型的位置。检测全图时勾选“先定位焊缝”，
+程序根据旋转框去重、逐条裁正焊缝，再把各条焊缝的缺陷框映射回原图。
+未定位到焊缝时提示失败，需人工复核。输入已裁好的焊缝图时取消勾选。
+命令行检测会自动使用已安装的定位模型，传入 `--cropped` 可跳过定位。
+
+### Faster R-CNN
+
+JSON 中设定 `"model_type": "faster_rcnn"`，`class_names` 按标签从 1 开始排列，不含背景。
+输入为动态高宽的 `images: float32[1,3,H,W]`，可附带整型 `img_h` 和 `img_w`。
+输出为 `boxes[N,4]`、`labels[N]` 和 `scores[N]`。默认置信度阈值为 0.5，可用命令行 `--detect-conf` 指定。
+
+### AA-CLIP
+
+输入 `images: float32[1,3,336,336]`，输出
 `anomaly_score: [1]` 和 `anomaly_map: [1,336,336]`。旧的 boxes/labels/scores
 检测模型不再支持。
 

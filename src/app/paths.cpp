@@ -277,7 +277,8 @@ QString AppPaths::findAnyOnnx(const QString& configured) const {
         if (!dir.exists()) continue;
         const QStringList found =
             dir.entryList({QStringLiteral("*.onnx")}, QDir::Files, QDir::Name);
-        if (!found.isEmpty()) return dir.absoluteFilePath(found.first());
+        for (const auto& name : found)
+            if (name.compare("weld_obb.onnx", Qt::CaseInsensitive)!=0) return dir.absoluteFilePath(name);
     }
     return {};
 }

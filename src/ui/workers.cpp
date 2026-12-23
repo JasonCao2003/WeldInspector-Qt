@@ -1,4 +1,5 @@
 #include "ui/workers.h"
+#include "core/weld_locator.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -49,6 +50,10 @@ QVector<Detection> DetectWorker::processOne(const DetectJob& job, DecodedImage* 
     const QByteArray bytes = file.readAll();
 
     *decodedOut = decodeImage(bytes, job.fileName);
+    if (!locatorPath_.isEmpty()) {
+        if (!locator_) locator_=std::make_unique<WeldLocator>(locatorPath_);
+        return locator_->detect(decodedOut->image,*m_detector,m_conf,m_classIdMap);
+    }
     return m_detector->detect(decodedOut->image, m_conf, m_classIdMap);
 }
 

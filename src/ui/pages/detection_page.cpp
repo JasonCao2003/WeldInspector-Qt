@@ -151,9 +151,9 @@ ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
     spinConf_->setSingleStep(0.05);
     spinConf_->setDecimals(6);
     spinConf_->setEnabled(false);
-    spinConf_->setToolTip(QStringLiteral("使用 AA-CLIP 元数据中校准的图像异常阈值"));
+    spinConf_->setToolTip(QStringLiteral("Faster R-CNN 使用置信度阈值，AA-CLIP 使用校准的图像阈值"));
     spinConf_->setValue(defaultConf);
-    form->addRow(QStringLiteral("图像异常阈值"), spinConf_);
+    form->addRow(QStringLiteral("检测阈值"), spinConf_);
 
     cmbStandard_ = new QComboBox(this);
     cmbStandard_->addItem(QStringLiteral("（不指定）"), QString());
@@ -328,6 +328,10 @@ void DetectionPage::buildUi() {
     bar->addWidget(btnImport_);
     bar->addWidget(btnClear_);
     bar->addStretch(1);
+    locateWelds_ = new QCheckBox(QStringLiteral("先定位焊缝"), this);
+    locateWelds_->setChecked(!mw_->paths().resolveOnnx("weld_obb.onnx").isEmpty());
+    locateWelds_->setToolTip(QStringLiteral("全图逐条定位并裁正焊缝后检测缺陷。已裁好的焊缝图请取消勾选。"));
+    bar->addWidget(locateWelds_);
     bar->addWidget(btnDetect_);
     bar->addWidget(btnCancel_);
     bar->addWidget(lblProgress_);
@@ -390,7 +394,7 @@ QWidget* DetectionPage::buildDefectPanel() {
     layout->addLayout(header);
 
     tableDefects_ = new QTableWidget(0, 5, panel);
-    tableDefects_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("异常分数"),
+    tableDefects_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("检测分数"),
                                              QStringLiteral("等级"), QStringLiteral("超标"),
                                              QStringLiteral("来源")});
     // 行号对读缺陷列表没有帮助，还白占一列宽度。
@@ -454,7 +458,7 @@ void DetectionPage::setModelReady(bool ready, const QString& message) {
         imageView_->clear();
     } else if (current_ < 0) {
         // 模型就绪后把「未配置模型」这类占位文案清掉。
-        lblInfo_->setText(message.isEmpty() ? QStringLiteral("AA-CLIP 已就绪，请导入裁剪后的焊缝图像") : message);
+        lblInfo_->setText(message.isEmpty() ? QStringLiteral("模型已就绪，请导入焊缝图像") : message);
     }
 }
 
@@ -620,6 +624,11 @@ void DetectionPage::startDetect() {
         return;
     }
 
+    const auto locatorPath=mw_->paths().resolveOnnx("weld_obb.onnx");
+    if (locateWelds_->isChecked() && locatorPath.isEmpty()) {
+        QMessageBox::warning(this,QStringLiteral("缺少定位模型"),QStringLiteral("请在设置中导入 weld_obb.onnx 和同名 JSON。"));
+        return;
+    }
     // 只跑 pending / failed —— completed 的重跑入口在「历史任务」页，
     // 这里再跑一遍会把用户刚复核完的结果覆盖掉。
     QVector<int> pending;
@@ -663,6 +672,8 @@ void DetectionPage::startDetect() {
                                classIdMap);
 
     thread_ = new QThread(this);
+    if (locateWelds_->isChecked()) worker_->setLocatorPath(locatorPath);
+    locateWelds_->setEnabled(false);
     worker_->moveToThread(thread_);
     connect(thread_, &QThread::started, worker_, &DetectWorker::run);
 
@@ -839,6 +850,7 @@ void DetectionPage::onAllDone(int ok, int failed, int defectTotal) {
                               .arg(defectTotal));
     updateDetectButton();
     btnCancel_->setEnabled(false);
+    if (locateWelds_) locateWelds_->setEnabled(true);
 
     Logger::instance().logBatchDone(ok, failed, defectTotal, nowMs() - batchStarted_,
                                     batchCanceled_);

@@ -1,6 +1,7 @@
 #include "core/model_install.h"
 #include "core/aaclip.h"
 #include "core/infer.h"
+#include "core/weld_locator.h"
 #include "app/paths.h"
 #include "db/database.h"
 #include "db/repository.h"
@@ -22,7 +23,7 @@ QString sha256OfFile(const QString& path, bool* ok) {
     return QString::fromLatin1(hash.result().toHex());
 }
 QStringList classNamesFromSidecar(const QString& path) {
-    try { return {AaClipConfig::fromJson(readModelMetadata(path)).className()}; }
+    try { return ModelConfig::fromJson(readModelMetadata(path)).classes; }
     catch(const std::exception&) { return {}; }
 }
 
@@ -31,21 +32,25 @@ InstallResult installModel(const QString& source, const AppPaths& paths, Databas
     InstallResult result;
     try {
         if (QUrl(source).scheme()==QStringLiteral("http") || QUrl(source).scheme()==QStringLiteral("https"))
-            throw InferError(QStringLiteral("请先下载 AA-CLIP 的 ONNX 和元数据，再从本地导入"));
+            throw InferError(QStringLiteral("请先下载 ONNX 和元数据，再从本地导入"));
         const QFileInfo sourceInfo(source);
         if (!sourceInfo.isFile()) throw InferError(QStringLiteral("模型文件不存在：%1").arg(source));
         const auto metadata=readModelMetadata(source);
-        const auto config=AaClipConfig::fromJson(metadata);
+        result.locator = metadata["model_type"]=="yolo_obb";
+        if (!result.locator && sourceInfo.fileName().compare("weld_obb.onnx",Qt::CaseInsensitive)==0)
+            throw InferError(QStringLiteral("weld_obb.onnx 保留给焊缝定位模型"));
+        const auto config=result.locator ? ModelConfig{} : ModelConfig::fromJson(metadata);
         bool ok=false;
         result.sha256=sha256OfFile(source,&ok);
         if(!ok) throw InferError(QStringLiteral("无法读取模型：%1").arg(source));
         if(!expectedSha256.isEmpty() && expectedSha256.compare(result.sha256,Qt::CaseInsensitive)!=0)
             throw InferError(QStringLiteral("模型 SHA-256 不匹配"));
         // Validate the graph before changing files or persisted active-model state.
-        { OnnxDetector validated(source); }
+        if (result.locator) { WeldLocator validated(source); }
+        else { OnnxDetector validated(source); }
         if(!QDir().mkpath(paths.modelsDir)) throw InferError(QStringLiteral("无法创建模型目录"));
-        const QString target=paths.modelsDir+QLatin1Char('/')+sourceInfo.fileName();
-        const QString targetMeta=paths.modelsDir+QLatin1Char('/')+sourceInfo.completeBaseName()+QStringLiteral(".json");
+        const QString target=paths.modelsDir+QLatin1Char('/')+(result.locator ? QStringLiteral("weld_obb.onnx") : sourceInfo.fileName());
+        const QString targetMeta=paths.modelsDir+QLatin1Char('/')+QFileInfo(target).completeBaseName()+QStringLiteral(".json");
         const QByteArray bytes=QJsonDocument(metadata).toJson();
         QSaveFile metaFile(targetMeta);
         if(!metaFile.open(QIODevice::WriteOnly) || metaFile.write(bytes)!=bytes.size())
@@ -64,15 +69,15 @@ InstallResult installModel(const QString& source, const AppPaths& paths, Databas
         if(!metaFile.commit())throw InferError(QStringLiteral("保存模型元数据失败"));
         result.installedPath=target;
         result.bytes=QFileInfo(target).size();
-        if(db && repo) {
-            const QStringList names{config.className()};
+        if(!result.locator && db && repo) {
+            const auto names = config.classes;
             const auto id=repo->registerModel(sourceInfo.completeBaseName(),QStringLiteral("1.0.0"),
-                sourceInfo.fileName(),names,QString(),config.imageThreshold,.45,.001,100,std::nullopt,true);
+                sourceInfo.fileName(),names,QString(),config.threshold(),.45,.001,100,std::nullopt,true);
             repo->syncDefectClasses(names);repo->setActiveModel(id);
             db->setSetting(QStringLiteral("onnx_path"),sourceInfo.fileName());
         }
         result.ok=true;
-        result.message=QStringLiteral("AA-CLIP 模型及元数据已验证并安装");
+        result.message=QStringLiteral("模型及元数据已验证并安装");
     } catch(const std::exception& error) { result.message=QString::fromUtf8(error.what()); }
     return result;
 }
