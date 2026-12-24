@@ -29,29 +29,24 @@
 #include "app/logging.h"
 #include "core/decode.h"
 #include "db/repository.h"
+#include "ui/defect_names.h"
 #include "ui/infer_palette.h"
 #include "ui/main_window.h"
 
 namespace weld {
 namespace {
 
-/// 与 Python 版 `logs.get_logger(__name__)` 对应。
 constexpr const char* kLogger = "weldinspector.ui.pages.detection_page";
 
-/// 「排队中 / 检测中」只是界面上的中间态，不落库（见 detection_page.h）。
 constexpr const char* kStatusQueued = "queued";
 
-/// 表里没有的状态用它兜底（显示原始串，便于一眼看出脏数据）。
+// 表里没有的状态用它兜底（显示原始串，便于一眼看出脏数据）
 const QString& fallbackStatusLabel() {
     static const QString value = QStringLiteral("未知状态");
     return value;
 }
 
-// -- 三态取值辅助 ------------------------------------------------------------
-//
-// ⚠️ SQL NULL 落成 **invalid QVariant**（见 db/database.h 的说明）。所以
-// 「读」这一侧一律判 isValid()，NULL 走 nullopt —— 绝不能拿 0 顶替，
-// 否则「未定级」会被显示成「0 级 / 合格」。
+// 三态取值辅助
 std::optional<double> optDouble(const QVariantMap& row, const QString& key) {
     const QVariant value = row.value(key);
     if (!value.isValid() || value.isNull()) return std::nullopt;
@@ -70,10 +65,9 @@ std::optional<qint64> optId(const QVariantMap& row, const QString& key) {
     return value.toLongLong();
 }
 
-}  // namespace
+}
 
 QHash<QString, StatusStyle> detectStatusStyles() {
-    // 与 Python 的 _STATUS_STYLE 逐条对应。
     static const QHash<QString, StatusStyle> styles = {
         {QString::fromLatin1(STATUS_PENDING), {QStringLiteral("待检测"), QStringLiteral("#909399")}},
         {QString::fromLatin1(kStatusQueued), {QStringLiteral("排队中"), QStringLiteral("#909399")}},
@@ -85,9 +79,6 @@ QHash<QString, StatusStyle> detectStatusStyles() {
     return styles;
 }
 
-// ===========================================================================
-// ImportDialog
-// ===========================================================================
 
 ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
                            const QVector<QVariantMap>& standards,
@@ -96,9 +87,6 @@ ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
                            const QString& defaultStandardNo, qint64 defaultSettingsId,
                            QWidget* parent)
     : QDialog(parent) {
-    // models 只在这里占位：Python 版把模型列表传进来但从没用过（模型是
-    // 自动登记的，见 MainWindow::adoptModel）。保留形参是为了和 Python
-    // 签名一一对应，将来真要「按模型导入」时不用再改调用方。
     Q_UNUSED(models);
 
     setWindowTitle(QStringLiteral("导入图片"));
@@ -134,7 +122,6 @@ ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
 
     auto* form = new QFormLayout();
 
-    // 可编辑：来源类型的取值来自别的系统，固定下拉框会让用户没法填。
     cmbSource_ = new QComboBox(this);
     cmbSource_->setEditable(true);
     cmbSource_->addItems(sourceTypes());
@@ -150,7 +137,6 @@ ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
     spinConf_->setRange(0.01, 1.0);
     spinConf_->setSingleStep(0.05);
     spinConf_->setDecimals(6);
-    spinConf_->setEnabled(false);
     spinConf_->setToolTip(QStringLiteral("Faster R-CNN 使用置信度阈值，AA-CLIP 使用校准的图像阈值"));
     spinConf_->setValue(defaultConf);
     form->addRow(QStringLiteral("检测阈值"), spinConf_);
@@ -190,10 +176,6 @@ ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
     }
     form->addRow(QStringLiteral("评定配置"), cmbSettings_);
 
-    // ⚠️ 这个勾选框在 Python 版里建了但**从来没被读过** —— 导入永远走
-    //    「追加到已有列表」（_import 只 append，不清空）。这里保持一致，
-    //    但要说清楚：它目前是装饰。真要让它生效，得先想清楚「勾选时替换、
-    //    不勾选时追加」的交互与「用户已检测了一半的队列」怎么相处。
     chkKeep_ = new QCheckBox(QStringLiteral("导入后不清空已导入列表"), this);
     chkKeep_->setChecked(true);
     chkKeep_->setToolTip(QStringLiteral("导入始终是追加到当前列表，不清空已有条目。"));
@@ -202,13 +184,18 @@ ImportDialog::ImportDialog(const QVector<QVariantMap>& models,
 
     auto* buttons = new QDialogButtonBox(
         QDialogButtonBox::StandardButton::Ok | QDialogButtonBox::StandardButton::Cancel, this);
+    if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
+        ok->setText(QStringLiteral("确认"));
+    }
+    if (QPushButton* cancel = buttons->button(QDialogButtonBox::Cancel)) {
+        cancel->setText(QStringLiteral("取消"));
+    }
     connect(buttons, &QDialogButtonBox::accepted, this, &ImportDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &ImportDialog::reject);
     layout->addWidget(buttons);
 }
 
 void ImportDialog::addFiles() {
-    // 筛选串用 imageSuffixes() 而不是手写：core/decode.h 是唯一的真源。
     QStringList patterns;
     for (const QString& suffix : imageSuffixes()) patterns << QStringLiteral("*%1").arg(suffix);
     const QString filter =
@@ -222,8 +209,6 @@ void ImportDialog::addDirectory() {
     const QString directory = QFileDialog::getExistingDirectory(this, QStringLiteral("选择目录"));
     if (directory.isEmpty()) return;
 
-    // 递归扫，按后缀筛。后缀比较统一转小写 —— 「IMG_001.DCM」在 Windows 上
-    // 很常见，Python 那边也是 p.suffix.lower()。
     const QStringList suffixes = imageSuffixes();
     QStringList found;
     QDirIterator it(directory, QDir::Files | QDir::NoDotAndDotDot,
@@ -233,15 +218,11 @@ void ImportDialog::addDirectory() {
         if (suffixes.contains(QStringLiteral(".") + QFileInfo(path).suffix().toLower()))
             found << path;
     }
-    // 排序：QDirIterator 的顺序是文件系统给的，不同机器不一样。用户按目录
-    // 批量导入时期待的是可预期的顺序（否则检测日志的顺序每次都变）。
     found.sort();
     appendPaths(found);
 }
 
 void ImportDialog::appendPaths(const QStringList& paths) {
-    // 去重：同一个文件既被「添加文件」选到又被目录扫到时不该出现两次
-    // （重复导入会让同一张图落两条 image_record）。
     for (const QString& path : paths) {
         if (m_files.contains(path)) continue;
         m_files << path;
@@ -250,7 +231,6 @@ void ImportDialog::appendPaths(const QStringList& paths) {
 }
 
 void ImportDialog::removeSelected() {
-    // 倒序删：正序删会让后面待删的下标错位，选 3 行可能只删掉 2 行。
     QList<int> rows;
     for (QListWidgetItem* item : listFiles_->selectedItems()) rows << listFiles_->row(item);
     std::sort(rows.begin(), rows.end(), std::greater<int>());
@@ -273,7 +253,6 @@ void ImportDialog::refreshFiles() {
 
 ImportParams ImportDialog::params() const {
     ImportParams params;
-    // 来源类型可为空串（用户手输后删掉了）—— 回落默认，别写个空值进库。
     params.sourceType = cmbSource_->currentText().trimmed();
     if (params.sourceType.isEmpty()) params.sourceType = SOURCE_TYPE_DEFAULT;
     params.imageType = cmbImageType_->currentText();
@@ -285,9 +264,6 @@ ImportParams ImportDialog::params() const {
     return params;
 }
 
-// ===========================================================================
-// DetectionPage
-// ===========================================================================
 
 DetectionPage::DetectionPage(MainWindow* owner, QWidget* parent)
     : QWidget(parent), mw_(owner) {
@@ -298,13 +274,6 @@ DetectionPage::DetectionPage(MainWindow* owner, QWidget* parent)
 }
 
 DetectionPage::~DetectionPage() {
-    // ⚠️ 析构时若推理线程还在跑，QThread 成员被析构会打印
-    //    "QThread: Destroyed while thread is still running" 并直接 abort ——
-    //    用户在检测过程中关掉程序就会踩到。
-    //
-    //    做法：先 cancel（只是不再接下一张，当前那张跑完），再 quit 让事件
-    //    循环退出，最后 wait。ONNX 的一次 Run 不可打断，所以这里最多等
-    //    一张图的时间；换成 terminate 只会让 detect.log 少一条记录。
     if (thread_ != nullptr && thread_->isRunning()) {
         if (worker_ != nullptr) worker_->cancel();
         thread_->quit();
@@ -315,7 +284,6 @@ DetectionPage::~DetectionPage() {
 void DetectionPage::buildUi() {
     auto* root = new QVBoxLayout(this);
 
-    // -- 顶部工具条 --------------------------------------------------------
     auto* bar = new QHBoxLayout();
     btnImport_ = new QPushButton(QStringLiteral("导入图片"), this);
     btnClear_ = new QPushButton(QStringLiteral("清空"), this);
@@ -347,27 +315,21 @@ void DetectionPage::buildUi() {
     progress_->setTextVisible(true);
     root->addWidget(progress_);
 
-    // -- 三栏 --------------------------------------------------------------
     auto* splitter = new QSplitter(Qt::Orientation::Horizontal, this);
 
     listImages_ = new QListWidget(this);
     listImages_->setFixedWidth(210);
     splitter->addWidget(listImages_);
 
-    // 本页只看不画：画框是「人工复核」页的活。用户在这里误拖出一个框，
-    // 会以为缺陷被改了。
     imageView_ = new ImageView(this);
     imageView_->setDrawEnabled(false);
     splitter->addWidget(imageView_);
 
     splitter->addWidget(buildDefectPanel());
     splitter->setStretchFactor(1, 1);
-    // 侧栏只设了最小宽度（见 buildDefectPanel），给一个初始比例，免得它被
-    // 表格的 sizeHint 一上来就撑得过宽；之后用户可自由拖动分隔条。
     splitter->setSizes({210, 900, 360});
     root->addWidget(splitter, 1);
 
-    // -- 底部信息 ----------------------------------------------------------
     lblInfo_ = new QLabel(QStringLiteral("请先导入图片"), this);
     lblInfo_->setStyleSheet(QStringLiteral("color:#606266;padding:4px;"));
     root->addWidget(lblInfo_);
@@ -378,8 +340,6 @@ void DetectionPage::buildUi() {
 
 QWidget* DetectionPage::buildDefectPanel() {
     auto* panel = new QWidget(this);
-    // 侧栏只给**最小**宽度，不写死 360px：表格列宽按内容自适应、最后一列
-    // 铺满（QHeaderView），用户拖分隔条把栏拉宽时列宽会跟着重算。
     panel->setMinimumWidth(360);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(8, 8, 8, 8);
@@ -397,19 +357,12 @@ QWidget* DetectionPage::buildDefectPanel() {
     tableDefects_->setHorizontalHeaderLabels({QStringLiteral("类别"), QStringLiteral("检测分数"),
                                              QStringLiteral("等级"), QStringLiteral("超标"),
                                              QStringLiteral("来源")});
-    // 行号对读缺陷列表没有帮助，还白占一列宽度。
     tableDefects_->verticalHeader()->setVisible(false);
     tableDefects_->setSelectionBehavior(QAbstractItemView::SelectionBehavior::SelectRows);
     tableDefects_->setSelectionMode(QAbstractItemView::SelectionMode::SingleSelection);
-    // 缺陷字段是判据结果，不该能在表格里就地改 —— 改要走「人工复核」页，
-    // 那里有完整的变更留痕。
     tableDefects_->setEditTriggers(QAbstractItemView::EditTrigger::NoEditTriggers);
-    // 横向滚动条一出现就说明列宽算错了：各列按内容定宽 + 最后一列铺满，
-    // 不需要横向滚。
     tableDefects_->setHorizontalScrollBarPolicy(Qt::ScrollBarPolicy::ScrollBarAlwaysOff);
     tableDefects_->setVerticalScrollMode(QAbstractItemView::ScrollMode::ScrollPerPixel);
-    // 列宽自适应 + 填满：交给 QHeaderView 自己管 —— 内容或视口宽度一变它就
-    // 重算，空表（0 个缺陷）时也把表头铺满，不用再手工监听 viewport 的 resize。
     {
         QHeaderView* header = tableDefects_->horizontalHeader();
         header->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -427,11 +380,6 @@ QWidget* DetectionPage::buildDefectPanel() {
     btnRow->addWidget(btnReview_);
     layout->addLayout(btnRow);
 
-    // ⚠️ 这里原本还有一个「导出 labelme JSON」按钮，已删除。
-    //    导出统一到人工复核的「另存为」—— 它一次写出**图片 + JSON**
-    //    （PNG / JPEG / BMP / TIFF 可选），而本页那个只导 JSON、不导图。
-    //    两个入口导出的东西不一样，用户拿到哪一份全看点在哪个页面上，
-    //    这类「同名不同物」的重复入口比没有入口更糟。
 
     connect(btnReview_, &QPushButton::clicked, this, &DetectionPage::gotoReview);
 
@@ -457,7 +405,6 @@ void DetectionPage::setModelReady(bool ready, const QString& message) {
         if (!message.isEmpty()) lblInfo_->setText(message);
         imageView_->clear();
     } else if (current_ < 0) {
-        // 模型就绪后把「未配置模型」这类占位文案清掉。
         lblInfo_->setText(message.isEmpty() ? QStringLiteral("模型已就绪，请导入焊缝图像") : message);
     }
 }
@@ -467,21 +414,22 @@ void DetectionPage::setDefaultThreshold(double value) {
 }
 
 void DetectionPage::updateDetectButton() {
-    // 模型就绪 **且** 队列非空才让点 —— 和 Python 的
-    // `ready and bool(items)` 一致。
     btnDetect_->setEnabled(modelReady_ && !items_.isEmpty());
 }
 
-// -- 导入 --------------------------------------------------------------------
 
+// ❗ 收集待导入文件和评定参数，确认后交给 importFiles 逐张登记。
 void DetectionPage::openImportDialog() {
     ImportDialog dialog(mw_->repo().listModels(), mw_->repo().listStandards(),
                         mw_->repo().listSettings(), defaultConf_, defaultImageType_,
                         defaultSourceType_, defaultStandardNo_, defaultSettingsId_, this);
     if (dialog.exec() != QDialog::DialogCode::Accepted) return;
-    importFiles(dialog.files(), dialog.params());
+    const ImportParams params = dialog.params();
+    defaultConf_ = params.conf;
+    importFiles(dialog.files(), params);
 }
 
+// ❗ 复制原图到数据目录，探测尺寸并创建待检测的 image_record，再用返回的 image_id 建立界面队列项。
 void DetectionPage::importFiles(const QStringList& files, const ImportParams& params) {
     if (files.isEmpty()) return;
 
@@ -494,17 +442,9 @@ void DetectionPage::importFiles(const QStringList& files, const ImportParams& pa
 
     int failed = 0;
     for (const QString& path : files) {
-        // ⚠️ 存原图这一步会抛（磁盘满 / 源文件被占用）。一个文件失败不该
-        //    整批中断 —— 用户导 200 张时第 137 张失败，前 136 张也得留下。
         try {
             const StoredFile stored = repo.storeOriginal(path);
 
-            // ⚠️ 读不出尺寸**不是致命错误**：原图已入库，让解码阶段去报更准的错。
-            //
-            // 这里**不用** QImageReader —— 它读不了 DICOM / 多页 TIFF，
-            // 会让所有放射底片的 width/height 都落成 NULL（列表上尺寸列全是「-」），
-            // 看着像 bug。改用 core/decode 的魔数嗅探：它与推理走同一套判定，
-            // 扩展名是错的也没关系（DICOM 常叫 .ima 甚至没后缀）。
             std::optional<int> width;
             std::optional<int> height;
             {
@@ -585,16 +525,11 @@ void DetectionPage::refreshList() {
     for (int index = 0; index < items_.size(); ++index) {
         const QueueItem& item = items_.at(index);
         const auto it = styles.constFind(item.status);
-        // 兜底时显示原始状态串（与 Python 的 `_STATUS_STYLE.get(status,
-        // (status, "#909399"))` 一致）：未知状态本身就是要看的信息，
-        // 替换成「未知」就把它藏起来了。
         const QString label =
             it != styles.constEnd() ? it->label
                                     : (item.status.isEmpty() ? fallbackStatusLabel() : item.status);
         const QString color = it != styles.constEnd() ? it->color : QStringLiteral("#909399");
 
-        // 两行文字：序号+文件名 / 状态。纯文字列表不分组的话，20 张以后
-        // 分不清哪张是哪张。
         auto* entry = new QListWidgetItem(
             QStringLiteral("%1. %2\n%3").arg(index + 1).arg(item.fileName, label), listImages_);
         entry->setForeground(QBrush(QColor(color)));
@@ -610,13 +545,10 @@ void DetectionPage::refreshList() {
     }
 }
 
-// -- 推理 --------------------------------------------------------------------
 
+// ❗ 封装影像任务、检测阈值和类别映射，将 DetectWorker 移入 QThread，并连接进度、成功和失败回调。
 void DetectionPage::startDetect() {
     if (thread_ != nullptr && thread_->isRunning()) return;
-    // 上一批的线程已退出、但 finished 还没送到 GUI 线程（排队中）时，这里
-    // 是唯一的回收点：不等它就把 thread_ 覆盖掉，旧线程对象会泄漏。
-    // onThreadFinished 的 sender() 检查保证不会误伤即将创建的新批次。
     if (thread_ != nullptr) onThreadFinished();
     if (!mw_->isModelReady()) {
         QMessageBox::warning(this, QStringLiteral("无模型"),
@@ -629,8 +561,6 @@ void DetectionPage::startDetect() {
         QMessageBox::warning(this,QStringLiteral("缺少定位模型"),QStringLiteral("请在设置中导入 weld_obb.onnx 和同名 JSON。"));
         return;
     }
-    // 只跑 pending / failed —— completed 的重跑入口在「历史任务」页，
-    // 这里再跑一遍会把用户刚复核完的结果覆盖掉。
     QVector<int> pending;
     for (int i = 0; i < items_.size(); ++i) {
         const QString& status = items_.at(i).status;
@@ -659,10 +589,6 @@ void DetectionPage::startDetect() {
     }
     refreshList();
 
-    // worker 只持有 detector 指针；检测期间模型保持有效。
-    // ⚠️ Repository::classNameMap() 返回 QMap<QString,qint64>，而
-    //    DetectWorker 要 QHash<QString,int>（qint64 在 64 位下就是 long long，
-    //    但 QMap/QHash 的模板参数不同，必须逐项转换，不能直接隐式转容器）。
     QHash<QString, int> classIdMap;
     const QMap<QString, qint64> names = mw_->repo().classNameMap();
     for (auto it = names.cbegin(); it != names.cend(); ++it)
@@ -677,32 +603,14 @@ void DetectionPage::startDetect() {
     worker_->moveToThread(thread_);
     connect(thread_, &QThread::started, worker_, &DetectWorker::run);
 
-    // ★ 跨线程连接：worker 住在线程对象里，接收者是 GUI 线程的 QObject
-    //   ⇒ Qt 自动选 QueuedConnection，槽函数在 GUI 线程执行。这正是我们要
-    //   的：QImage / QWidget 都只碰 GUI 线程那一侧。
     connect(worker_, &DetectWorker::itemStarted, this, &DetectionPage::onItemStarted);
     connect(worker_, &DetectWorker::itemDone, this, &DetectionPage::onItemDone);
     connect(worker_, &DetectWorker::itemFailed, this, &DetectionPage::onItemFailed);
     connect(worker_, &DetectWorker::allDone, this, &DetectionPage::onAllDone);
     connect(worker_, &DetectWorker::fatal, this, &DetectionPage::onFatal);
 
-    // allDone 之后线程的事件循环要退出，否则 quit() 不会被处理，
-    // QThread 会一直 isRunning()，下一批就再也起不来。
-    //
-    // ⚠️ **必须 DirectConnection**：QThread 对象本身住在 GUI 线程，用默认的
-    //    AutoConnection 会把 quit() 排进 GUI 事件队列；而 onAllDone 就在
-    //    GUI 线程里，二者谁先谁后不确定。一旦 onAllDone 先跑并在里面
-    //    wait()，而排队的 quit() 迟迟等不到 GUI 事件循环 → 死锁。
-    //    QThread::quit() 本身是线程安全的，直接在工作线程里调用最稳。
     connect(worker_, &DetectWorker::allDone, thread_, &QThread::quit, Qt::DirectConnection);
-    // worker 在线程结束时删除。⚠️ 必须在 **finished** 之后 deleteLater：
-    //   allDone 里 delete 的话 worker 还正在发信号，等于在信号处理中途
-    //   销毁发送者。
     connect(thread_, &QThread::finished, worker_, &QObject::deleteLater);
-    // 线程对象本身也得回收：它是本页的子对象，不 delete 就会一批一批地
-    // 泄漏；而且本页析构时若还有线程在跑，QThread 会直接 abort
-    // （"QThread: Destroyed while thread is still running"）。
-    // 在 finished 里做，而不是在 onAllDone 里 wait()：这里不用阻塞 GUI 线程。
     connect(thread_, &QThread::finished, this, &DetectionPage::onThreadFinished);
 
     progress_->setVisible(true);
@@ -728,14 +636,11 @@ QString DetectionPage::modelLabel() const {
 
 QString DetectionPage::deviceName() const {
     if (mw_->detector() == nullptr) return QString();
-    // providers() 已是逗号分隔的串（见 core/infer.h），不要重复 join。
     return mw_->detector()->providers();
 }
 
 void DetectionPage::cancelDetect() {
     if (worker_ == nullptr) return;
-    // ⚠️ cancel 只置标志，不中断：ONNX 的一次 Run 不可打断，强行 terminate
-    //    会让 detect.log 少一条记录 —— 比多等几百毫秒更难查。
     batchCanceled_ = true;
     worker_->cancel();
     Logger::instance().app(QStringLiteral("INFO"), QString::fromLatin1(kLogger),
@@ -749,6 +654,7 @@ void DetectionPage::onItemStarted(int index, int total, const QString& fileName)
     refreshList();
 }
 
+// ❗ 在界面线程保存原尺寸预览，更新影像格式、尺寸、元数据和状态，再按 image_id 替换 AI 缺陷并刷新计数。
 void DetectionPage::onItemDone(int index, qint64 imageId, QVector<Detection> detections,
                                QImage decodedImage, QString fileType, QVariantMap metadata,
                                double elapsedMs) {
@@ -757,14 +663,10 @@ void DetectionPage::onItemDone(int index, qint64 imageId, QVector<Detection> det
     item.status = QString::fromLatin1(STATUS_COMPLETED);
 
     Repository& repo = mw_->repo();
-    // ⚠️ decodedImage 是**工作线程**解出来的图，但现在已经通过 queued
-    //    投递到 GUI 线程，本函数全程只在 GUI 线程用它 —— 不存在跨线程
-    //    读写同一块像素的竞争。
     const int width = decodedImage.width();
     const int height = decodedImage.height();
 
     try {
-        // 存展示图（DICOM/TIFF 尤其需要，原始文件浏览器打不开）。
         const QString previewRel = repo.storePreview(imageId, decodedImage);
 
         QVariantMap fields;
@@ -772,17 +674,12 @@ void DetectionPage::onItemDone(int index, qint64 imageId, QVector<Detection> det
         fields.insert(QStringLiteral("file_format"), fileType);
         fields.insert(QStringLiteral("width"), width);
         fields.insert(QStringLiteral("height"), height);
-        // resolution 用「宽×高」而不是 DPI：这里记的是像素数，写成
-        // "72 dpi" 会和「影像分辨率」这个概念混淆。
         fields.insert(QStringLiteral("resolution"),
                       QStringLiteral("%1×%2").arg(width).arg(height));
         fields.insert(QStringLiteral("detect_status"), QString::fromLatin1(STATUS_COMPLETED));
         fields.insert(QStringLiteral("metadata"), metadata);
         repo.updateImage(imageId, fields);
 
-        // 推理耗时取第一个检测上的值：一张图一次 Run，detections 里每个都
-        // 带着同一个 inferenceMs。没有检出时用 0 —— 记 0 比记耗时更诚实
-        // （确实没量到），别拿 total_ms 冒充。
         const double inferenceMs = detections.isEmpty() ? 0.0 : detections.first().inferenceMs;
         const QVariantMap model = repo.activeModel();
         repo.replaceAiDefects(imageId, detections, optId(model, QStringLiteral("model_id")),
@@ -790,7 +687,6 @@ void DetectionPage::onItemDone(int index, qint64 imageId, QVector<Detection> det
                               inferenceMs);
         repo.refreshDefectCount(imageId);
 
-        // 缓存解码结果：接下来选中这张图时不用再从磁盘读 JPEG。
         previewCache_.insert(imageId, decodedImage);
     } catch (const std::exception& error) {
         item.status = QString::fromLatin1(STATUS_FAILED);
@@ -804,8 +700,6 @@ void DetectionPage::onItemDone(int index, qint64 imageId, QVector<Detection> det
 
     progress_->setValue(index + 1);
     refreshList();
-    // 当前正看着这张图就立刻刷新框与缺陷表 —— 否则用户得手动点一下列表
-    // 才能看到刚检出的框。
     if (current_ >= 0 && items_.at(current_).imageId == imageId) loadCurrentImage();
 
     logDetection(imageId, item.fileName, QStringLiteral("OK"), fileType, width, height,
@@ -813,6 +707,7 @@ void DetectionPage::onItemDone(int index, qint64 imageId, QVector<Detection> det
                  detections, QString());
 }
 
+// ❗ 接收后台单张检测失败的原因，更新队列和影像状态并写入检测日志。
 void DetectionPage::onItemFailed(int index, const QString& fileName, const QString& reason,
                                  double elapsedMs) {
     if (index < 0 || index >= items_.size()) return;
@@ -820,8 +715,6 @@ void DetectionPage::onItemFailed(int index, const QString& fileName, const QStri
     item.status = QString::fromLatin1(STATUS_FAILED);
     item.error = reason;
 
-    // 失败也要落库：状态是「这批图处理完了」的一部分，光看界面刷新不出来
-    // （关了程序就没了）。
     try {
         QVariantMap fields;
         fields.insert(QStringLiteral("detect_status"), QString::fromLatin1(STATUS_FAILED));
@@ -855,24 +748,12 @@ void DetectionPage::onAllDone(int ok, int failed, int defectTotal) {
     Logger::instance().logBatchDone(ok, failed, defectTotal, nowMs() - batchStarted_,
                                     batchCanceled_);
 
-    // ⚠️ 这里**不能** delete worker：信号可能还有别的接收者排在后面，
-    //   而且 worker 正挂在自己的线程上。删除交给
-    //   `thread finished -> worker deleteLater`。
-    //   worker_ 指针的清空同理，交给 onThreadFinished —— 在信号真正发完
-    //   之前把它置空，会让紧接着的 cancelDetect() 找不到 worker 而静默失败。
 }
 
 void DetectionPage::onThreadFinished() {
-    // ⚠️ 只处理「当前那一批」的线程：线程退出到 finished 送达 GUI 线程之间
-    //   有几毫秒窗口，用户在这段时间里又点了「开始智能评定」是可能的。那样
-    //   thread_ 已经指向**新**线程，此时若把旧线程的迟到信号也照单执行，
-    //   就会把新线程 deleteLater 掉、worker_ 也置空 —— 下一批必崩。
-    //   用 sender() 认领，只有当前批次才动手。
     QThread* sender = qobject_cast<QThread*>(this->sender());
     if (sender != nullptr && sender != thread_) return;
 
-    // 线程已经真的停了（finished 由工作线程末尾发出，经队列回到 GUI 线程）。
-    // 这时才安全地置空指针并回收 QThread 对象。
     worker_ = nullptr;
     if (thread_ != nullptr) {
         thread_->deleteLater();
@@ -888,9 +769,6 @@ void DetectionPage::logDetection(qint64 imageId, const QString& fileName, const 
                                  const QString& fileFormat, int width, int height,
                                  double inferenceMs, double totalMs,
                                  const QVector<Detection>& detections, const QString& error) {
-    // 每图一条摘要：谁、哪张图、多大、多慢、检出几个、各类别几个。
-    // 失败时 Logger::logDetection 会同时投一条到 error.log —— 现场只看
-    // 错误日志就能知道是哪张图、什么原因。
     QStringList classNames;
     classNames.reserve(detections.size());
     for (const Detection& detection : detections) classNames << detection.className;
@@ -915,7 +793,6 @@ void DetectionPage::logDetection(qint64 imageId, const QString& fileName, const 
     Logger::instance().logDetection(fields);
 }
 
-// -- 显示 --------------------------------------------------------------------
 
 void DetectionPage::onSelectImage(int row) {
     if (row < 0 || row >= items_.size()) return;
@@ -930,11 +807,8 @@ void DetectionPage::loadCurrentImage() {
     const QVariantMap record = mw_->repo().getImage(imageId);
     if (record.isEmpty()) return;
 
-    // 优先用缓存：解码结果还在内存里，省一次几百毫秒的 JPEG 解码。
     QImage image = previewCache_.value(imageId);
     if (image.isNull()) {
-        // 优先展示图（DICOM/TIFF 只有展示图能看）；没有再退回原图
-        // （普通位图可以直接看）。
         const QString previewPath = mw_->repo().imageAbsPath(record, true);
         if (!previewPath.isEmpty()) image = loadPreview(previewPath);
     }
@@ -964,8 +838,6 @@ void DetectionPage::updateInfo(const QVariantMap& record) {
     const QString format = record.value(QStringLiteral("file_format")).toString();
     const qint64 imageId = record.value(QStringLiteral("image_id")).toLongLong();
 
-    // 「暂无展示图」与「未配置模型」都是**状态提示**，不该被这行常规信息
-    // 立刻冲掉 —— 但加载成功后就该被冲掉。
     lblInfo_->setText(QStringLiteral("文件：%1　|　格式：%2　|　尺寸：%3×%4　|　"
                                      "异常区域数：%5　|　状态：%6　|　影像ID：%7")
                           .arg(record.value(QStringLiteral("file_name")).toString(),
@@ -995,14 +867,12 @@ void DetectionPage::refreshDefects(qint64 imageId) {
         const QString color =
             colorForLabel(optId(defect, QStringLiteral("class_id")), className);
 
-        setCell(row, 0, className, color);
+        setCell(row, 0, defectDisplayName(className), color);
         setCell(row, 1, confidence.has_value()
                            ? QStringLiteral("%1%").arg(*confidence * 100.0, 0, 'f', 1)
                            : QStringLiteral("-"));
-        // 「未定级」和「0 级」是两回事：前者是还没判，后者是合格。
         setCell(row, 2, level.has_value() ? QStringLiteral("%1级").arg(*level)
                                           : QStringLiteral("未定级"));
-        // 超标三态：1 超标 / 0 合格 / NULL 未定级 —— 与人工复核表口径一致。
         setCell(row, 3, overLimit.has_value()
                            ? (*overLimit != 0 ? QStringLiteral("是") : QStringLiteral("否"))
                            : QStringLiteral("-"),
@@ -1014,19 +884,13 @@ void DetectionPage::refreshDefects(qint64 imageId) {
 
     lblDefectCount_->setText(QStringLiteral("%1 个").arg(defects_.size()));
     imageView_->setOverlays(overlays);
-    // 选中的索引要显式清掉：重检后 overlays 整个换了一份，旧索引会指向
-    // 另一个缺陷 —— 高亮的框和表格里点的那一行对不上，比不高亮更难查。
     imageView_->setSelectedIndex(-1);
 
-    // 整图等级：replaceAiDefects 写库时已按判据自动入库（quality_grade）。
-    // 这里再算一次只为把等级显示出来（judgeImage 只算不落库，不会重复写）。
     try {
         const JudgementResult judgement = mw_->repo().judgeImage(imageId);
         lblGrade_->setText(QStringLiteral("按当前评定规则建议等级：<b>%1</b>（可在人工复核页调整）")
                                .arg(judgement.grade));
     } catch (const std::exception&) {
-        // 没选评定配置 / 规则表为空时 judgeImage 会抛。这不是错误 ——
-        // 只是「给不出建议」。
         lblGrade_->setText(QString());
     }
 }
@@ -1043,11 +907,11 @@ Overlay DetectionPage::overlayFor(const QVariantMap& defect) const {
 
     const std::optional<double> confidence = optDouble(defect, QStringLiteral("confidence"));
     const QString className = defect.value(QStringLiteral("class_name")).toString();
-    // 置信度只留两位小数：三位在框标签那么大的地方根本看不清，还挤掉类别名。
     overlay.label = confidence.has_value()
-                        ? QStringLiteral("%1 %2").arg(className).arg(*confidence, 0, 'f', 2)
-                        : className;
-    // 人工补录 / 复核修正的框用虚线，和 AI 的实线框一眼能分开。
+                        ? QStringLiteral("%1 %2")
+                              .arg(defectDisplayName(className))
+                              .arg(*confidence, 0, 'f', 2)
+                        : defectDisplayName(className);
     const QString source = defect.value(QStringLiteral("source")).toString();
     overlay.dashed = source == QLatin1String(SOURCE_MANUAL) ||
                      source == QLatin1String(SOURCE_REVIEW);
@@ -1057,7 +921,6 @@ Overlay DetectionPage::overlayFor(const QVariantMap& defect) const {
 void DetectionPage::setCell(int row, int col, const QString& text, const QString& color) {
     auto* item = new QTableWidgetItem(text);
     if (!color.isEmpty()) item->setForeground(QBrush(QColor(color)));
-    // tooltip = 全文：数字列被截断时（「92.3456%」→「92.3%」）还能看全。
     item->setToolTip(text);
     tableDefects_->setItem(row, col, item);
 }
@@ -1078,6 +941,7 @@ void DetectionPage::onBoxSelected(int index) {
     if (index >= 0 && index < tableDefects_->rowCount()) tableDefects_->selectRow(index);
 }
 
+// ❗ 取选中队列项的 image_id，通过主窗口打开对应的人工复核记录。
 void DetectionPage::gotoReview() {
     if (current_ < 0 || current_ >= items_.size()) {
         QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一张图片。"));
@@ -1087,4 +951,4 @@ void DetectionPage::gotoReview() {
 }
 
 
-}  // namespace weld
+}

@@ -12,9 +12,6 @@ ImageData ImageData::create(int width, int height) {
 
     data.width_ = width;
     data.height_ = height;
-    // QVector 的 size() 是 qsizetype；这里刻意不做宽度上限校验 ——
-    // 4096×4096 就是 33.5M 元素（64MB），Qt 自己会抛 std::bad_alloc，
-    // 由调用方（异步加载线程）转成给用户看的错误提示。
     data.pixels_.resize(qsizetype(width) * qsizetype(height));
     data.invalidateStatistics();
     return data;
@@ -76,7 +73,6 @@ quint16 ImageData::percentile(double p) const {
     buildStatistics();
     if (histogram_.isEmpty()) return 0;
 
-    // p 越界时钳到端点：调用方给 1.02 不该得到一个越界的下标。
     const double clamped = std::min(1.0, std::max(0.0, p));
     const qint64 total = qint64(width_) * qint64(height_);
     if (total <= 0) return 0;
@@ -113,8 +109,6 @@ ImageData ImageData::fromQImage(const QImage& image, bool* outLossy) {
     if (outLossy != nullptr) *outLossy = true;
     if (image.isNull()) return {};
 
-    // ⚠️ 16bit 输入**不做转换**：直接搬字节。这样 qImageIsFullDepth() 为真时
-    //    outLossy=false，调用方可以放心让黑度计参与定量。
     if (qImageIsFullDepth(image)) {
         const QImage gray16 =
             image.format() == QImage::Format_Grayscale16
@@ -133,10 +127,6 @@ ImageData ImageData::fromQImage(const QImage& image, bool* outLossy) {
         return out;
     }
 
-    // 8bit → 16bit。灰度化后 × 257。
-    //
-    // ⚠️ 系数是 **257** 而不是 256：256 会把 255 抬到 65280，域不满 0.4%。
-    //    黑度换算的分母直接受影响，257 让 255 精确落到 65535。
     const QImage gray =
         image.format() == QImage::Format_Grayscale8
             ? image
@@ -163,7 +153,6 @@ void ImageData::clear() {
 void ImageData::buildStatistics() const {
     if (statisticsReady_) return;
 
-    // 影像被 setValueAt 改过：缓存失效，重建。
     histogram_.clear();
     histogram_.resize(65536);
     histogram_.fill(0);
@@ -176,8 +165,6 @@ void ImageData::buildStatistics() const {
 
     quint32 low = 0xFFFF;
     quint32 high = 0;
-    // 一次遍历同时出直方图与 min/max —— 32MB 影像扫两遍要 30ms 起，
-    // 拖动 W/L 时是能感觉到的抖动。
     for (const quint16 value : pixels_) {
         histogram_[value] += 1;
         if (value < low) low = value;
@@ -188,4 +175,4 @@ void ImageData::buildStatistics() const {
     statisticsReady_ = true;
 }
 
-}  // namespace weld::dr
+}

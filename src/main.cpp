@@ -1,13 +1,3 @@
-// 程序入口 + CLI 分派 —— 对应 Python 版 weldinspector/__main__.py。
-//
-// 启动顺序刻意如此：
-//   1. 先解析 CLI —— 动作类参数（--selftest / --detect / --version）**不能**
-//      创建 QApplication，否则无界面调用会白等一个事件循环。
-//   2. 建 QApplication + 注册中文字体（必须在建任何控件之前）。
-//   3. 解析数据目录 → 建库 → 播种 → 才进 GUI。
-//
-// ⚠️ Windows 正式版是 GUI 子系统，**没有 stdout**。所有需要给脚本读的
-//    结果一律走 --output / --selftest-json 文件出口。
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -38,10 +28,6 @@
 namespace weld {
 namespace {
 
-/// 打开数据库 + 播种的结果。
-///
-/// Repository **不可拷贝也不可赋值**（它只是持有 Database 引用 + 两个路径），
-/// 所以用 unique_ptr 承载，而不是返回值。
 struct AppContext {
     std::unique_ptr<Database> db;
     std::unique_ptr<Repository> repo;
@@ -49,14 +35,12 @@ struct AppContext {
     bool ok() const { return db != nullptr && repo != nullptr; }
 };
 
-/// 打开数据库、执行 schema、播种种子数据。失败时 db 为 nullptr。
+// ❗ 打开数据目录下的 SQLite，初始化表结构和默认数据，并创建供主窗口和页面共用的 Repository。
 AppContext openDatabase(const AppPaths& paths) {
     AppContext context;
     try {
         context.db = std::make_unique<Database>(paths.dbPath);
         context.db->initSchema();
-        // ⚠️ 顺序很重要：repo 引用 db，所以 db 必须先建好。
-        //    seed 需要 repo 的字段白名单 API，因此 repo 也要在播种前建。
         context.repo = std::make_unique<Repository>(*context.db, paths.dataDir);
         seedIfEmpty(*context.db, context.repo.get());
     } catch (const std::exception& error) {
@@ -69,7 +53,7 @@ AppContext openDatabase(const AppPaths& paths) {
     return context;
 }
 
-/// --print-paths 的输出。
+// print-paths 的输出
 QString buildPathsReport(const AppPaths& paths) {
     QStringList lines;
     auto line = [&lines](const char* label, const QString& value) {
@@ -87,7 +71,7 @@ QString buildPathsReport(const AppPaths& paths) {
     return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
-/// 无界面推理一张图。返回退出码。
+// ❗ CLI 单图检测复用解码和模型推理，检测结果写入命令输出。
 int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
     AppContext context = openDatabase(paths);
     if (!context.ok()) {
@@ -128,8 +112,6 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
         if (options.detectConf < 0) threshold = detector.imageThreshold();
         report << detector.modelDescription();
         report << QStringLiteral("检测阈值：%1").arg(threshold, 0, 'f', 6);
-        // ⚠️ Repository::classNameMap() 返回 QMap<QString,qint64>，
-        //    OnnxDetector::detect 要 QHash<QString,int> —— 容器模板不同，须转换。
         QHash<QString, int> classIdMap;
         const QMap<QString, qint64> names = repo.classNameMap();
         for (auto it = names.cbegin(); it != names.cend(); ++it)
@@ -169,6 +151,7 @@ int runHeadlessDetect(const CliOptions& options, const AppPaths& paths) {
     }
 }
 
+// ❗ 解析命令行和数据目录，分派 CLI 命令，桌面模式初始化数据库后创建 MainWindow 并启动 Qt 事件循环。
 int run(int argc, char** argv) {
     QStringList arguments;
     arguments.reserve(argc);
@@ -176,7 +159,6 @@ int run(int argc, char** argv) {
 
     const CliOptions options = parseCli(arguments);
 
-    // --help / 解析错误：不需要 QApplication，直接输出后退出。
     if (options.help) {
         const QString text = cliHelp();
         writeOutput(options, text);
@@ -225,7 +207,6 @@ int run(int argc, char** argv) {
         return 0;
     }
 
-    // --selftest 需要字体库，但不强制要窗口（CLI 场景常见离屏/无显示环境）。
     if (options.selftest) {
         if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
             qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
@@ -233,12 +214,10 @@ int run(int argc, char** argv) {
         QApplication app(argc, argv);
         ensureCjkFont(&app);
 
-        // 自检不需要完整 AppContext，但开着库才能读到 onnx_path 配置。
         AppContext context = openDatabase(paths);
         const QVector<Check> checks = runSelftest(paths, context.db.get());
         const QString text = formatSelftest(checks);
 
-        // JSON 报告是给脚本读的接口，stdout 只是给人看的镜像。
         if (!options.selftestJson.isEmpty()) {
             QFile jsonFile(options.selftestJson);
             if (jsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -281,9 +260,7 @@ int run(int argc, char** argv) {
         return runHeadlessDetect(options, paths);
     }
 
-    // ---- GUI ----
     QApplication app(argc, argv);
-    // ⚠️ 必须在建任何控件之前注册中文字体，否则已建控件沿用旧字体。
     ensureCjkFont(&app);
     app.setApplicationName(kAppName);
     app.setApplicationVersion(QString::fromLatin1(kAppVersion));
@@ -302,8 +279,8 @@ int run(int argc, char** argv) {
     return app.exec();
 }
 
-}  // namespace
-}  // namespace weld
+}
+}
 
 int main(int argc, char** argv) {
     return weld::run(argc, argv);

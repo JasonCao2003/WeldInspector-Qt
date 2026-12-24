@@ -6,18 +6,9 @@
 namespace weld::dr {
 namespace {
 
-/// 当前是否深色。由 apply() 维护 —— 自绘代码（QPalette / QSS 管不到的地方）
-/// 靠它挑颜色。
 bool g_dark = true;
 
-/// 填充 QSS 里的具名占位符。
-///
-/// ⚠️ **不用 QString::arg 的多参数重载。** `%(name)s` 具名占位符在多参数
-///    重载里是「按**出现顺序**绑定到 %1..%N」的：加一个新占位符、或调整
-///    QSS 里选择器的顺序，都会让颜色**静默串位** —— 比如 kAccent 的值被
-///    填进 %(selection)s，界面上选中态变成亮蓝，没人看得出是 bug。
-///    这里改用显式 replace()：名字与颜色一一对应，加错名字会留下未替换的
-///    `%(xxx)s`，可以被单测立刻抓到（见 tst_dr_gui）。
+// 填充 QSS 里的具名占位符
 QString fillStyleSheet(QString sheet, const QHash<QString, QString>& colors) {
     for (auto it = colors.constBegin(); it != colors.constEnd(); ++it) {
         sheet.replace(QStringLiteral("%(%1)s").arg(it.key()), it.value());
@@ -25,17 +16,13 @@ QString fillStyleSheet(QString sheet, const QHash<QString, QString>& colors) {
     return sheet;
 }
 
-/// 往 QPalette 的 ColorGroup 上批量铺色。
-///
-/// ⚠️ 必须**所有** ColorGroup 都铺：QPalette::setColor 只改当前 group，
-///    只设 Active 的话，禁用态/高亮态（Inactive）就会用系统默认的浅色，
-///    于是「点一下按钮」整个控件闪成白色 —— 这是 Qt 主题定制最常见的坑。
+// 往 QPalette 的 ColorGroup 上批量铺色
 void fillGroup(QPalette& palette, QPalette::ColorGroup group, const QPalette::ColorRole role,
                const QColor& color) {
     palette.setColor(group, role, color);
 }
 
-/// 两套主题共用的调色板构造。参数一一对应颜色常量。
+// 两套主题共用的调色板构造
 QPalette buildPalette(const char* window, const char* panel, const char* text,
                       const char* border, const char* accent, const char* accentText,
                       const char* selection, const char* highlightedText,
@@ -68,17 +55,15 @@ QPalette buildPalette(const char* window, const char* panel, const char* text,
         fillGroup(palette, group, QPalette::Link, accentColor);
     }
 
-    // 禁用态单独压暗 —— 沿用上面铺好的 Disabled 组再覆盖几项即可。
     fillGroup(palette, QPalette::Disabled, QPalette::Text, disabledColor);
     fillGroup(palette, QPalette::Disabled, QPalette::ButtonText, disabledColor);
     fillGroup(palette, QPalette::Disabled, QPalette::WindowText, disabledColor);
-    // 禁用控件的边框也要弱化，否则一排灰字配黑框看着像坏了。
     palette.setColor(QPalette::Disabled, QPalette::Mid, borderColor);
 
     return palette;
 }
 
-/// 两套主题共用的 QSS 模板。
+// 两套主题共用的 QSS 模板
 QString rawStyleSheet() {
     return QStringLiteral(R"(
 QWidget {
@@ -258,7 +243,7 @@ QSplitter::handle:vertical { height: 1px; }
 )");
 }
 
-}  // namespace
+}
 
 QPalette Theme::darkPalette() {
     return buildPalette(Dark::kWindow, Dark::kPanel, Dark::kText, Dark::kBorder, Dark::kAccent,
@@ -273,8 +258,6 @@ QPalette Theme::lightPalette() {
 }
 
 QString Theme::darkStyleSheet() {
-    // hover 用一个介于 panel 与 selection 之间的值：从既有常量派生，
-    // 不另写一个字面量颜色（Prompt §七要求颜色集中在 Theme）。
     const QString hover = QColor(Dark::kPanel).lighter(118).name();
 
     return fillStyleSheet(rawStyleSheet(), {
@@ -328,4 +311,4 @@ QColor Theme::panel() {
     return QColor(g_dark ? Dark::kPanel : Light::kPanel);
 }
 
-}  // namespace weld::dr
+}

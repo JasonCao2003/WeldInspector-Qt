@@ -17,16 +17,14 @@ QString headerText(const QTableWidget* table, int index) {
     return item ? item->text() : QStringLiteral("列");
 }
 
-/// 单元格文字两侧的内边距 + 网格线（经验值）。
 constexpr int kCellPadding = 18;
 
-}  // namespace
+}
 
 QVector<double> estimateColumnWeights(const QTableWidget* table, int count) {
     QVector<double> weights;
     weights.reserve(count);
     for (int i = 0; i < count; ++i) {
-        // 下限 2.0：单字表头（如「#」）按字数算会窄到点不开。
         weights.append(std::max(2.0, double(headerText(table, i).size())));
     }
     return weights;
@@ -40,17 +38,13 @@ void fitColumns(QTableWidget* table, const QVector<double>& weights, int minWidt
     const QVector<double> effective =
         (weights.size() == count) ? weights : estimateColumnWeights(table, count);
 
-    // 视口比「每列 minWidth」还窄时以后者为准：宁可出滚动条，也不要把列压到
-    // 点不开 —— 侧栏折叠就是这个场景。
     const int available =
         std::max(table->viewport()->width() - margin, count * minWidth);
-    // sum() or 1.0：全 0 权重时 Python 会 fallback 到 1.0（避免除零）。
     double totalWeight = std::accumulate(effective.begin(), effective.end(), 0.0);
     if (totalWeight == 0.0) totalWeight = 1.0;
 
     QHeaderView* header = table->horizontalHeader();
     header->setSectionResizeMode(QHeaderView::Fixed);
-    // 先按权重分配，再把富余/不足补给权重最大的列（round-off 的那几像素）
     QVector<int> widths;
     widths.reserve(count);
     for (double weight : effective) {
@@ -75,9 +69,6 @@ void fitColumnsToContent(QTableWidget* table, int minWidth, int margin) {
     const int count = table->columnCount();
     if (count == 0) return;
 
-    // 1) 每列的**内容宽度** = max(表头, 单元格文字, 单元格控件 sizeHint)。
-    //    ⚠️ 必须带上 cellWidget：快捷键表的第二列是 QKeySequenceEdit，
-    //    没有 item、只有控件；只看文字会把它压到只剩表头那么宽。
     QVector<int> content(count, 0);
     const QFontMetrics headerMetrics(table->horizontalHeader()->font());
     for (int column = 0; column < count; ++column) {
@@ -100,14 +91,12 @@ void fitColumnsToContent(QTableWidget* table, int minWidth, int margin) {
         content[column] = std::max(minWidth, content[column] + kCellPadding);
     }
 
-    // 2) 目标总宽 = 视口宽 - 余量，且不低于「每列 minWidth」。
     const int available =
         std::max(table->viewport()->width() - margin, count * minWidth);
     const int total = std::accumulate(content.begin(), content.end(), 0);
 
     QVector<int> widths = content;
     if (total < available) {
-        // 内容没占满 → 富余按内容比例摊平（最后一列吸收取整误差）。
         const int extra = available - total;
         int assigned = 0;
         for (int column = 0; column < count; ++column) {
@@ -118,7 +107,6 @@ void fitColumnsToContent(QTableWidget* table, int minWidth, int margin) {
             assigned += add;
         }
     } else if (total > available) {
-        // 内容超出 → 按比例压缩，但不低于 minWidth；压不下就横向滚动。
         for (int column = 0; column < count; ++column) {
             const int scaled = int(qint64(available) * content[column] / total);
             widths[column] = std::max(minWidth, scaled);
@@ -132,4 +120,4 @@ void fitColumnsToContent(QTableWidget* table, int minWidth, int margin) {
     }
 }
 
-}  // namespace weld
+}

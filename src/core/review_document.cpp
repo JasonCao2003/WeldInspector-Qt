@@ -16,8 +16,6 @@
 namespace weld {
 namespace {
 
-/// labelme 的 shape_type 取值。矩形写 "rectangle"，扩展的记法写 "rect"
-/// 也行 —— 读回来两种都认。
 constexpr const char* kLabelmeRectangle = "rectangle";
 
 double roundTo(double value, int digits) {
@@ -25,7 +23,7 @@ double roundTo(double value, int digits) {
     return std::round(value * factor) / factor;
 }
 
-/// 读一个可选的 double。缺失 / 类型不对时返回 fallback **并记一条告警**。
+// 读一个可选的 double
 double readDouble(const QJsonObject& object, const QString& key, double fallback,
                   QStringList* warnings) {
     const QJsonValue value = object.value(key);
@@ -40,13 +38,13 @@ double readDouble(const QJsonObject& object, const QString& key, double fallback
     return value.toDouble();
 }
 
-/// 读一个可选的 int。
+// 读一个可选的 int
 int readInt(const QJsonObject& object, const QString& key, int fallback,
             QStringList* warnings) {
     return int(std::lround(readDouble(object, key, fallback, warnings)));
 }
 
-/// 读一个可选的 bool。
+// 读一个可选的 bool
 bool readBool(const QJsonObject& object, const QString& key, bool fallback) {
     const QJsonValue value = object.value(key);
     if (value.isBool()) return value.toBool();
@@ -54,28 +52,21 @@ bool readBool(const QJsonObject& object, const QString& key, bool fallback) {
     return fallback;
 }
 
-/// 读一个可选的字符串。
+// 读一个可选的字符串
 QString readString(const QJsonObject& object, const QString& key,
                    const QString& fallback = QString()) {
     const QJsonValue value = object.value(key);
     return value.isString() ? value.toString() : fallback;
 }
 
-/// 每个 shape 上承载「非布尔元数据」的扩展键。labelme 忽略未知键，读侧
-/// 再并回 `flags`。
 constexpr const char* kWeldMetaKey = "weld";
 
-/// 这个键在业务上就是个布尔开关（其余一律当元数据）。
+// 这个键在业务上就是个布尔开关（其余一律当元数据）
 bool isBooleanFlagKey(const QString& key) {
     return key == QLatin1String("is_over_limit");
 }
 
-/// 把一条字段分别写进 `flags`（仅布尔）与 `weld`（其余）。
-///
-/// ⚠️ labelme 要求 `flags` 是 `str -> bool`。AI 路径塞的 confidence /
-///    severity_level / source 是字符串 / 数字，混进 flags 会让 labelme
-///    判定文件损坏并拒绝加载（`flags must be dict of str to bool`）。
-///    所以只有真布尔与已知布尔开关进 flags，其余进 weld。
+// 把一条字段分别写进 flags（仅布尔）与 weld（其余）
 void putField(QJsonObject& flags, QJsonObject& weld, const QString& key,
               const QVariant& value) {
     if (!value.isValid() || value.isNull() || key.isEmpty()) return;
@@ -93,13 +84,9 @@ void putField(QJsonObject& flags, QJsonObject& weld, const QString& key,
         weld.insert(key, value.toString());
 }
 
-}  // namespace
+}
 
 bool ReviewDocument::operator==(const ReviewDocument& other) const {
-    // ⚠️ 刻意**不比较 version**：默认构造出来的 version 是空的，而写盘时
-    //    会被填成当前 schema 版本。round-trip 测试里若比了它，就必须先
-    //    手工赋值，反而掩盖「写进去的版本号对不对」这件事 ——
-    //    那件事由专门的用例验。
     return imagePath == other.imagePath && width == other.width && height == other.height &&
            bitDepth == other.bitDepth && spacing == other.spacing && form == other.form &&
            view == other.view && shapes == other.shapes;
@@ -125,17 +112,14 @@ QJsonObject buildReviewDocument(const ReviewDocument& document) {
         points.append(second);
 
         QJsonObject entry;
-        // labelme 原生字段 —— 一个都不能少，否则 labelme 打不开这个文件。
         entry.insert(QStringLiteral("label"), shape.label);
         entry.insert(QStringLiteral("points"), points);
         entry.insert(QStringLiteral("group_id"), QJsonValue());
         entry.insert(QStringLiteral("description"), QJsonValue());
         entry.insert(QStringLiteral("shape_type"), QLatin1String(kLabelmeRectangle));
         entry.insert(QStringLiteral("flags"), flags);
-        // 非布尔元数据放扩展对象；为空时不写，保持文件干净。
         if (!weld.isEmpty()) entry.insert(QString::fromLatin1(kWeldMetaKey), weld);
 
-        // 评片扩展字段。
         entry.insert(QStringLiteral("id"), shape.id);
         entry.insert(QStringLiteral("type"),
                      shape.type.isEmpty() ? QStringLiteral("rect") : shape.type);
@@ -182,7 +166,6 @@ QJsonObject buildReviewDocument(const ReviewDocument& document) {
     payload.insert(QStringLiteral("imageHeight"), document.height);
     payload.insert(QStringLiteral("imageWidth"), document.width);
 
-    // 扩展字段。
     payload.insert(QStringLiteral("imageBitDepth"), document.bitDepth);
     payload.insert(QStringLiteral("pixelSpacing"), spacing);
     payload.insert(QStringLiteral("review"), review);
@@ -195,9 +178,6 @@ QString writeReviewDocument(const ReviewDocument& document, const QString& path)
     const QString target = QFileInfo(path).absoluteFilePath();
     if (!QDir().mkpath(QFileInfo(target).absolutePath())) return {};
 
-    // QSaveFile：写临时文件再原子改名。评片档案写到一半断电，留下一个
-    // 截断的 JSON，下次打开会以「JSON 损坏」告终 —— 而半份档案比没有更糟，
-    // 用户会以为自己的标注丢了。
     QSaveFile file(target);
     if (!file.open(QIODevice::WriteOnly)) return {};
     file.write(QJsonDocument(buildReviewDocument(document)).toJson(QJsonDocument::Indented));
@@ -216,8 +196,6 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
     QJsonParseError error{};
     const QJsonDocument parsed = QJsonDocument::fromJson(file.readAll(), &error);
     if (error.error != QJsonParseError::NoError) {
-        // 位置信息一定要带上 —— 「JSON 损坏」而不说坏在哪，用户只能
-        // 拿编辑器一行行找。
         document->warnings.append(
             QStringLiteral("JSON 解析失败：%1（第 %2 字节处）").arg(error.errorString()).arg(error.offset));
         return false;
@@ -230,14 +208,11 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
 
     ReviewDocument loaded;
 
-    // -- version ------------------------------------------------------------
     loaded.version = readString(payload, QStringLiteral("version"));
     if (loaded.version.isEmpty()) {
         loaded.warnings.append(
             QStringLiteral("缺少 version 字段，按当前版本 %1 尽力加载").arg(kReviewSchemaVersion));
     } else if (loaded.version != QLatin1String(kReviewSchemaVersion)) {
-        // 不拒绝加载：老版本文件里我们能认的字段照样读，认不出的忽略。
-        // 直接拒绝会让用户拿不回半年前的标注。
         loaded.warnings.append(QStringLiteral("文件版本为 %1，当前程序为 %2，已按兼容模式加载")
                                    .arg(loaded.version, kReviewSchemaVersion));
     }
@@ -251,14 +226,11 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
                                   "坐标无法校验"));
     }
 
-    // -- pixelSpacing -------------------------------------------------------
     const QJsonObject spacing = payload.value(QStringLiteral("pixelSpacing")).toObject();
     loaded.spacing.x = readDouble(spacing, QStringLiteral("x"), 1.0, &loaded.warnings);
     loaded.spacing.y = readDouble(spacing, QStringLiteral("y"), 1.0, &loaded.warnings);
     loaded.spacing.unit = readString(spacing, QStringLiteral("unit"), QStringLiteral("mm"));
     loaded.spacing.calibrated = readBool(spacing, QStringLiteral("calibrated"), false);
-    // 间距 <= 0 会让所有 mm 读数变成 0 或负数，比「未标定」更危险 ——
-    // 未标定只是一句提示，负间距会静默算出错误长度。
     if (!(loaded.spacing.x > 0.0) || !(loaded.spacing.y > 0.0)) {
         loaded.warnings.append(QStringLiteral("像素间距非法（x=%1 y=%2），已退回未标定默认值")
                                    .arg(loaded.spacing.x)
@@ -266,7 +238,6 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
         loaded.spacing = ReviewSpacing{};
     }
 
-    // -- review -------------------------------------------------------------
     const QJsonObject review = payload.value(QStringLiteral("review")).toObject();
     loaded.form.standard = readString(review, QStringLiteral("standard"));
     loaded.form.location = readString(review, QStringLiteral("location"));
@@ -275,7 +246,6 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
     loaded.form.remarkOption = readString(review, QStringLiteral("remarkOption"));
     loaded.form.remark = readString(review, QStringLiteral("remark"));
 
-    // -- viewState ----------------------------------------------------------
     const QJsonObject view = payload.value(QStringLiteral("viewState")).toObject();
     loaded.view.zoom = readDouble(view, QStringLiteral("zoom"), 1.0, &loaded.warnings);
     loaded.view.windowWidth =
@@ -286,14 +256,12 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
     loaded.view.hFlip = readBool(view, QStringLiteral("hFlip"), false);
     loaded.view.vFlip = readBool(view, QStringLiteral("vFlip"), false);
     loaded.view.inverted = readBool(view, QStringLiteral("inverted"), false);
-    // 旋转必须是 0~3。写进 7 的话像素会转到不存在的方向 —— 归一化而不是拒绝。
     loaded.view.rotation = ((loaded.view.rotation % 4) + 4) % 4;
     if (!(loaded.view.zoom > 0.0)) {
         loaded.warnings.append(QStringLiteral("视图缩放非法（%1），已改为 1.0").arg(loaded.view.zoom));
         loaded.view.zoom = 1.0;
     }
 
-    // -- shapes -------------------------------------------------------------
     const QJsonValue shapesValue = payload.value(QStringLiteral("shapes"));
     if (!shapesValue.isArray()) {
         loaded.warnings.append(QStringLiteral("缺少 shapes 数组，按无标注处理"));
@@ -308,8 +276,6 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
             }
             const QJsonObject shape = value.toObject();
 
-            // 只认矩形。多边形轮廓不在焊缝缺陷的标注范围内，静默跳过
-            // 会让用户以为「导入成功但标注没了」，所以要计数并告知。
             const QString shapeType = readString(shape, QStringLiteral("shape_type"),
                                                  QLatin1String(kLabelmeRectangle));
             const QJsonArray points = shape.value(QStringLiteral("points")).toArray();
@@ -356,9 +322,6 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
             entry.xMax = xMax;
             entry.yMax = yMax;
             entry.flags = shape.value(QStringLiteral("flags")).toObject().toVariantMap();
-            // 非布尔元数据（confidence / severity / source / comment …）在
-            // `weld` 扩展对象里，读回来必须并进 flags —— 否则「载入 → 另存为」
-            // 会把人工复核看到的置信度丢掉。
             const QJsonObject weld = shape.value(QString::fromLatin1(kWeldMetaKey)).toObject();
             for (auto it = weld.begin(); it != weld.end(); ++it) {
                 entry.flags.insert(it.key(), it.value().toVariant());
@@ -371,8 +334,6 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
                 readDouble(quantitative, QStringLiteral("value"), 0.0, &loaded.warnings);
             entry.quantityUnit = readString(quantitative, QStringLiteral("unit"));
 
-            // id：没有就按出现顺序补一个。评审方按 id 关联评片记录，
-            // 缺 id 会让整批标注都没法绑定 —— 补一个比丢掉强。
             entry.id = readInt(shape, QStringLiteral("id"), 0, &loaded.warnings);
             if (entry.id <= 0) {
                 entry.id = ++fallbackId;
@@ -395,4 +356,4 @@ bool readReviewDocument(const QString& path, ReviewDocument* document) {
     return true;
 }
 
-}  // namespace weld
+}

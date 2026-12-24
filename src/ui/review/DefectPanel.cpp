@@ -31,6 +31,7 @@
 #include "db/database.h"
 #include "db/repository.h"
 #include "dr/core/Geometry.h"
+#include "ui/defect_names.h"
 #include "ui/infer_palette.h"
 #include "ui/review/DefectEditDialog.h"
 #include "ui/review/DefectFields.h"
@@ -81,7 +82,6 @@ const QVariantMap* findById(const QVector<QVariantMap>& list, qint64 id) {
     return nullptr;
 }
 
-/// 一次暂存改动的撤销命令：直接换回整个工作副本（缺陷数量很少，快照最省心）。
 class SnapshotCommand : public QUndoCommand {
 public:
     SnapshotCommand(DefectPanel* panel, QVector<QVariantMap> before, QVector<QVariantMap> after,
@@ -98,9 +98,8 @@ private:
     QVector<QVariantMap> after_;
 };
 
-}  // namespace
+}
 
-// -- 构建 --------------------------------------------------------------------
 
 DefectPanel::DefectPanel(QWidget* parent) : QWidget(parent) {
     undo_ = new QUndoStack(this);
@@ -109,7 +108,6 @@ DefectPanel::DefectPanel(QWidget* parent) : QWidget(parent) {
 }
 
 DefectPanel::~DefectPanel() {
-    // ⚠️ QUndoStack 析构会 clear() → indexChanged → 槽里碰已删控件，先断开。
     if (undo_ != nullptr) undo_->disconnect(this);
 }
 
@@ -141,7 +139,6 @@ void DefectPanel::buildUi() {
     connect(checkHideOverlays_, &QCheckBox::toggled, this, &DefectPanel::onHideOverlaysToggled);
     root->addWidget(checkHideOverlays_);
 
-    // -- 缺陷列表 ----------------------------------------------------------
     auto* groupDefects = new QGroupBox(QStringLiteral("缺陷列表"), this);
     auto* defectsLayout = new QVBoxLayout(groupDefects);
     table_ = new QTableWidget(0, 5, groupDefects);
@@ -155,9 +152,6 @@ void DefectPanel::buildUi() {
     table_->setWordWrap(false);
     connect(table_, &QTableWidget::cellClicked, this, &DefectPanel::onRowClicked);
     connect(table_, &QTableWidget::cellDoubleClicked, this, &DefectPanel::onRowDoubleClicked);
-    // 列宽自适应 + 填满：各列按内容（表头 / 单元格文字）定宽，最后一列吸收
-    // 剩余宽度。交给 QHeaderView 自己管 —— 内容或视口宽度一变它就重算，
-    // 空表（0 行）时也照样把表头铺满，不会右侧留一条空白。
     {
         QHeaderView* header = table_->horizontalHeader();
         header->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -167,7 +161,6 @@ void DefectPanel::buildUi() {
 
     root->addWidget(groupDefects, 1);
 
-    // -- 确认修改 ----------------------------------------------------------
     auto* pendingRow = new QHBoxLayout;
     pendingRow->setSpacing(6);
     labelPending_ = new QLabel(this);
@@ -194,7 +187,6 @@ void DefectPanel::buildUi() {
     opacityRow->addWidget(sliderOpacity_, 1);
     root->addLayout(opacityRow);
 
-    // -- 质量等级 ----------------------------------------------------------
     auto* groupGrade = new QGroupBox(QStringLiteral("质量等级"), this);
     auto* gradeForm = new QFormLayout(groupGrade);
     gradeForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -222,7 +214,6 @@ void DefectPanel::buildUi() {
 
     root->addWidget(groupGrade);
 
-    // 初始没有未确认改动。
     refreshTable();
 }
 
@@ -245,12 +236,11 @@ void DefectPanel::setDataLayer(Database* db, Repository* repo) {
     }
 }
 
-// -- 数据 --------------------------------------------------------------------
 
 void DefectPanel::setImage(const QVariantMap& record, const QVector<QVariantMap>& defects) {
     record_ = record;
     defects_ = defects;
-    committed_ = defects;  ///< 基线 = 刚载入的库状态
+    committed_ = defects;
     nextTempId_ = -1;
     selected_ = -1;
     imageId_ = record.value(QStringLiteral("image_id")).toLongLong();
@@ -258,7 +248,7 @@ void DefectPanel::setImage(const QVariantMap& record, const QVector<QVariantMap>
     classFilter_.clear();
     reloadFilter();
 
-    undo_->clear();  ///< 换图清空撤销栈（也触发一次 onUndoStackChanged 刷新）
+    undo_->clear();
     refreshTable();
     loadGrade(record);
     updateGradeSuggestion();
@@ -288,7 +278,6 @@ void DefectPanel::clear() {
 }
 
 void DefectPanel::reloadDefects() {
-    // 从库重拉，重置暂存基线（导入等「整批落库」后的刷新用）。
     if (repo_ == nullptr || imageId_ <= 0) return;
     committed_ = repo_->listDefects(imageId_, true);
     defects_ = committed_;
@@ -308,7 +297,7 @@ void DefectPanel::reloadFilter() {
         try {
             for (const QVariantMap& row : repo_->listDefectClasses()) {
                 const QString name = row.value(QStringLiteral("name")).toString();
-                if (!name.isEmpty()) comboFilter_->addItem(name, name);
+                if (!name.isEmpty()) comboFilter_->addItem(defectDisplayName(name), name);
             }
         } catch (const std::exception& error) {
             Logger::instance().app(QStringLiteral("WARNING"), QString::fromLatin1(kLogger),
@@ -327,7 +316,6 @@ void DefectPanel::refreshTable() {
     for (int i = 0; i < defects_.size(); ++i) {
         const QVariantMap& defect = defects_.at(i);
         if (!classFilter_.isEmpty() && defectClassName(defect) != classFilter_) continue;
-        // 未勾「显示已删除」时，已删除（含暂存软删）的不进表。
         if (!showDeleted && defectDeleted(defect)) continue;
         rows_.append(i);
     }
@@ -356,7 +344,7 @@ void DefectPanel::refreshTable() {
             table_->setItem(r, column, item);
         };
 
-        setCell(row, 0, className, colorForLabel(optIdField(defect, "class_id"), className));
+        setCell(row, 0, defectDisplayName(className), colorForLabel(optIdField(defect, "class_id"), className));
 
         const QVariant confidence = defect.value(QStringLiteral("confidence"));
         setCell(row, 1,
@@ -366,7 +354,6 @@ void DefectPanel::refreshTable() {
                 QString());
 
         const std::optional<int> level = optIntField(defect, "severity_level");
-        // 与智能评片表口径一致：「未定级」和「0 级」是两回事，不能都写成「-」。
         setCell(row, 2,
                 level.has_value() ? QStringLiteral("%1级").arg(*level)
                                   : QStringLiteral("未定级"),
@@ -396,7 +383,6 @@ void DefectPanel::refreshTable() {
         table_->blockSignals(false);
     }
 
-    // 未确认状态提示 + 按钮可用性。
     const bool pending = hasPendingChanges();
     if (labelPending_ != nullptr) {
         labelPending_->setText(pending ? QStringLiteral("<b style='color:#e6a23c'>未保存</b>")
@@ -404,8 +390,6 @@ void DefectPanel::refreshTable() {
     }
     if (buttonConfirmChanges_ != nullptr) buttonConfirmChanges_->setEnabled(pending);
 
-    // 右栏最上面只显示缺陷个数。文件名与标定状态不再占这一行 ——
-    // 「未标定」的提示在底部状态栏也有（见 ReviewPage / MainWindow）。
     labelStatus_->setText(QStringLiteral("缺陷：%1").arg(active));
 }
 
@@ -422,7 +406,7 @@ QVector<dr::DefectOverlay> DefectPanel::toOverlays(const dr::PixelSpacing* spaci
         dr::DefectOverlay overlay;
         overlay.cornerA = QPointF(box.xMin, box.yMin);
         overlay.cornerB = QPointF(box.xMax, box.yMax);
-        overlay.label = className;
+        overlay.label = defectDisplayName(className);
         overlay.color = QColor(colorForLabel(optIdField(defect, "class_id"), className));
         overlay.deleted = defectDeleted(defect);
         overlay.overLimit = optBoolField(defect, "is_over_limit").value_or(false);
@@ -513,7 +497,6 @@ std::optional<QVariantMap> DefectPanel::currentDefect() const {
     return defects_.at(selected_);
 }
 
-// -- 暂存 / 确认 --------------------------------------------------------------
 
 void DefectPanel::applyStagedSnapshot(const QVector<QVariantMap>& snapshot) {
     defects_ = snapshot;
@@ -530,6 +513,7 @@ void DefectPanel::emitPendingChanged() { emit pendingChangesChanged(hasPendingCh
 
 void DefectPanel::onConfirmChanges() { confirmChanges(); }
 
+// ❗ 将复核期间暂存的缺陷增删和编辑写入 Repository，完成后刷新列表和复核基线。
 void DefectPanel::confirmChanges() {
     if (repo_ == nullptr || imageId_ <= 0) return;
     if (!hasPendingChanges()) {
@@ -550,7 +534,6 @@ void DefectPanel::confirmChanges() {
             const bool deleted = defectDeleted(row);
 
             if (id <= 0) {
-                // 新增（补录）。
                 repo_->addManualDefect(imageId_,
                                        className.isEmpty() ? QStringLiteral("未分类") : className,
                                        box, std::optional<double>(), level, overLimit,
@@ -572,7 +555,7 @@ void DefectPanel::confirmChanges() {
                 ++written;
                 continue;
             }
-            if (deleted) continue;  ///< 本来就删着、现在还删着
+            if (deleted) continue;
 
             std::optional<DefectBox> boxArg;
             if (!(box == defectBox(*base))) boxArg = box;
@@ -587,7 +570,6 @@ void DefectPanel::confirmChanges() {
                 else
                     clearLevel = true;
             }
-            // 超标：三态（与等级同款 —— 有值=改，无值且基准有值=清空）。
             std::optional<bool> overLimitArg;
             bool clearOverLimit = false;
             const std::optional<bool> baseOverLimit = optBoolField(*base, "is_over_limit");
@@ -597,7 +579,6 @@ void DefectPanel::confirmChanges() {
                 else
                     clearOverLimit = true;
             }
-            // 来源：显式改（与基准不同才传；空串 = 不改）。
             const QString baseSource = base->value(QStringLiteral("source")).toString();
             const QString sourceArg =
                 (!source.isEmpty() && source != baseSource) ? source : QString();
@@ -614,12 +595,10 @@ void DefectPanel::confirmChanges() {
         }
         repo_->refreshDefectCount(imageId_);
     } catch (const std::exception& error) {
-        // 保留暂存，用户可重试（不做半套回滚：Repository 每个写各是一个事务）。
         QMessageBox::warning(this, QStringLiteral("确认失败"), QString::fromUtf8(error.what()));
         return;
     }
 
-    // 重新拉库（顺带拿到新增行的真 id）作为新基线，撤销栈清空（不能再撤）。
     committed_ = repo_->listDefects(imageId_, true);
     defects_ = committed_;
     if (selected_ >= defects_.size()) selected_ = -1;
@@ -642,7 +621,6 @@ void DefectPanel::discardChanges() {
     emit statusMessage(QStringLiteral("已放弃未确认的修改"));
 }
 
-// -- 操作 --------------------------------------------------------------------
 
 QString DefectPanel::gradeDisplayName(const QString& storedGrade) {
     if (storedGrade == kGradePass) return QStringLiteral("合格");
@@ -717,7 +695,7 @@ void DefectPanel::setViewTransform(int quarterTurns, bool flipHorizontal, bool f
     quarterTurns_ = quarterTurns;
     flipHorizontal_ = flipHorizontal;
     flipVertical_ = flipVertical;
-    emit defectsChanged();  ///< 变换后叠加大小要重算
+    emit defectsChanged();
 }
 
 void DefectPanel::openEditor(int index) {
@@ -883,9 +861,6 @@ void DefectPanel::onHideOverlaysToggled(bool checked) {
 
 void DefectPanel::onExport() { emit exportRequested(); }
 
-// -- 画布交互的暂存入口 -------------------------------------------------------
-// 这些函数只改**内存工作副本**，不碰数据库。压进撤销栈，Ctrl+Z/Y 在这里生效；
-// 真正的落库在 confirmChanges()。
 
 bool DefectPanel::moveDefect(int index, const dr::DefectOverlay& viewRect,
                              const QString& reason) {
@@ -910,7 +885,6 @@ bool DefectPanel::moveDefect(int index, const dr::DefectOverlay& viewRect,
 
     QVector<QVariantMap> after = defects_;
     setBoxFields(after[index], box);
-    // 复核改了位置 → 来源标为「复核」（确认时 Repository 也会写同样的值）。
     after[index].insert(QStringLiteral("source"), QString::fromLatin1(SOURCE_REVIEW));
     undo_->push(new SnapshotCommand(this, defects_, after,
                                     reason.isEmpty() ? QStringLiteral("移动框") : reason));
@@ -973,17 +947,16 @@ qint64 DefectPanel::addDefect(const QString& className, const dr::DefectOverlay&
     setBoxFields(row, box);
     row.insert(QStringLiteral("reason"),
                comment.isEmpty() ? QStringLiteral("复核补录漏检") : comment);
-    // 等级由复核对话框选；没选就是未定级（不写关键字，落库时视为 NULL）。
     if (severity.has_value()) row.insert(QStringLiteral("severity_level"), *severity);
     if (overLimit.has_value())
         row.insert(QStringLiteral("is_over_limit"), *overLimit ? 1 : 0);
 
     QVector<QVariantMap> after = defects_;
     after.append(row);
-    const qint64 tempId = nextTempId_ + 1;  ///< 刚占用的那个负数
+    const qint64 tempId = nextTempId_ + 1;
     undo_->push(new SnapshotCommand(this, defects_, after, QStringLiteral("新增")));
     emit statusMessage(QStringLiteral("已暂存补录（待确认）"));
     return tempId;
 }
 
-}  // namespace weld
+}

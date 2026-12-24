@@ -15,16 +15,18 @@
 
 namespace weld {
 namespace {
+// 返回 ONNX 模型元数据 JSON 的路径（同名 .json 优先，否则用 metadata.json）
 QString metadataPath(const QString& onnxPath) {
     const QFileInfo info(onnxPath);
     const auto named = info.absolutePath()+QLatin1Char('/')+info.completeBaseName()+QStringLiteral(".json");
     return QFileInfo::exists(named) ? named : info.absolutePath()+QStringLiteral("/metadata.json");
 }
-// Python round / NumPy rint: ties to even, independent of the process rounding mode.
+// 按 Python round / NumPy rint 规则取整（四舍六入五成双，与进程舍入模式无关）
 int pythonRound(double v) {
     const double lo = std::floor(v), fraction = v-lo;
     return int(lo + ((fraction>.5 || (fraction==.5 && std::fmod(lo,2.)!=0)) ? 1 : 0));
 }
+// 校验并返回 AA-CLIP 元数据里 0~1 的阈值数值
 double thresholdValue(const QJsonValue& value, const char* name) {
     if (!value.isDouble() || !std::isfinite(value.toDouble()) || value.toDouble()<0 || value.toDouble()>1)
         throw InferError(QStringLiteral("AA-CLIP 元数据 %1 必须是 0~1 的数值").arg(QLatin1String(name)));
@@ -32,6 +34,7 @@ double thresholdValue(const QJsonValue& value, const char* name) {
 }
 }
 
+// 读取并解析 ONNX 同目录的模型元数据 JSON
 QJsonObject readModelMetadata(const QString& onnxPath) {
     QFile file(metadataPath(onnxPath));
     if (!file.open(QIODevice::ReadOnly))
@@ -43,6 +46,7 @@ QJsonObject readModelMetadata(const QString& onnxPath) {
     return doc.object();
 }
 
+// 把源模型的元数据复制到目标模型旁，失败时把原因写回 error
 bool copyModelMetadata(const QString& sourceOnnx, const QString& targetOnnx, QString* error) {
     try {
         const auto metadata=readModelMetadata(sourceOnnx);
@@ -61,6 +65,7 @@ bool copyModelMetadata(const QString& sourceOnnx, const QString& targetOnnx, QSt
     }
 }
 
+// 从元数据解析模型配置（区分 Faster R-CNN 与 AA-CLIP）
 ModelConfig ModelConfig::fromJson(const QJsonObject& meta) {
     ModelConfig result;
     if (meta.value("model_type").toString() == "faster_rcnn") {
@@ -79,6 +84,7 @@ ModelConfig ModelConfig::fromJson(const QJsonObject& meta) {
     return result;
 }
 
+// 从元数据解析 AA-CLIP 配置，并校验输出、输入与预处理参数
 AaClipConfig AaClipConfig::fromJson(const QJsonObject& meta) {
     const auto outputs=meta.value(QStringLiteral("outputs")).toObject();
     const auto input=meta.value(QStringLiteral("input")).toObject();
@@ -114,7 +120,6 @@ AaClipConfig AaClipConfig::fromJson(const QJsonObject& meta) {
        !matches(prep.value(QStringLiteral("mean")),QJsonArray{.48145466,.4578275,.40821073}) ||
        !matches(prep.value(QStringLiteral("std")),QJsonArray{.26862954,.26130258,.27577711}))
         throw InferError(QStringLiteral("AA-CLIP 元数据的预处理参数与当前 CLIP 实现不匹配"));
-    // Older local exports kept normalization provenance only in training_config.
     const auto mode=prep.value(QStringLiteral("intensity_normalization")).toString();
     if (!mode.isEmpty() && mode!=QStringLiteral("none") && mode!=QStringLiteral("full_weld_p1_p99"))
         throw InferError(QStringLiteral("不支持的 AA-CLIP 亮度标准化方式：%1").arg(mode));
@@ -124,10 +129,12 @@ AaClipConfig AaClipConfig::fromJson(const QJsonObject& meta) {
     return result;
 }
 
+// 返回 AA-CLIP 的类别名（有像素阈值时是「异常」，否则是「异常（待定位）」）
 QString AaClipConfig::className() const {
     return pixelThreshold ? QStringLiteral("异常") : QStringLiteral("异常（待定位）");
 }
 
+// 生成 AA-CLIP 的切片窗口列表（整图或按 75% 步进重叠切片）
 QVector<QRect> aaClipTiles(QSize size, bool tiled) {
     if (size.isEmpty()) throw InferError(QStringLiteral("AA-CLIP 输入图像为空"));
     if (!tiled) return {QRect(QPoint(0,0),size)};
@@ -144,6 +151,7 @@ QVector<QRect> aaClipTiles(QSize size, bool tiled) {
     return tiles;
 }
 
+// 对灰度焊缝图做 p1/p99 亮度标准化（此模型要求灰度输入）
 QImage normalizeAaClipImage(const QImage& image) {
     QImage rgb=image.convertToFormat(QImage::Format_RGB888);
     if (rgb.isNull()) throw InferError(QStringLiteral("AA-CLIP 输入图像为空"));
@@ -179,6 +187,7 @@ QImage normalizeAaClipImage(const QImage& image) {
     return rgb;
 }
 
+// 把图像缩放到 336×336 画布并做 CLIP 均值方差标准化，生成输入张量
 PreprocessResult preprocessAaClip(const QImage& image) {
     if(image.isNull())throw InferError(QStringLiteral("AA-CLIP 输入图像为空"));
     PreprocessResult b;
@@ -203,6 +212,7 @@ PreprocessResult preprocessAaClip(const QImage& image) {
 }
 
 namespace {
+// 校验 AA-CLIP 预处理参数与热力图形状是否合法
 void validateWindow(const PreprocessResult& b, const QVector<float>& heat, double score) {
     if(!b.aaClip || b.canvasW!=336 || b.canvasH!=336 || heat.size()!=336*336 ||
        b.imgW<=0 || b.imgH<=0 || b.origWidth<=0 || b.origHeight<=0 || b.padLeft<0 || b.padTop<0 ||
@@ -213,6 +223,7 @@ void validateWindow(const PreprocessResult& b, const QVector<float>& heat, doubl
 }
 }
 
+// 构造按图像尺寸分配累计缓冲区的热力图融合器
 AaClipHeatmapFusion::AaClipHeatmapFusion(QSize imageSize) : size_(imageSize) {
     const qint64 count=qint64(size_.width())*size_.height();
     if(size_.isEmpty() || count>std::numeric_limits<int>::max())
@@ -221,14 +232,13 @@ AaClipHeatmapFusion::AaClipHeatmapFusion(QSize imageSize) : size_(imageSize) {
     coverage_=QVector<quint16>(int(count),0);
 }
 
+// 把单个窗口的热力图双线性重采样累加进全图（去掉填充后按覆盖求平均）
 void AaClipHeatmapFusion::add(const QRect& tile, const PreprocessResult& b,
                              const QVector<float>& heat, double imageScore) {
     validateWindow(b,heat,imageScore);
     if(tile.size()!=QSize(b.origWidth,b.origHeight) ||
        !QRect(QPoint(0,0),size_).contains(tile))
         throw InferError(QStringLiteral("AA-CLIP 窗口超出原图范围或尺寸不匹配"));
-    // Float bilinear resize, align_corners=false, matching the parent-weld evaluator.
-    // Crop padding first; never interpolate padded pixels into the weld boundary.
     for(int y=0;y<tile.height();++y) {
         const double sy=std::clamp((y+.5)*b.imgH/tile.height()-.5,0.,double(b.imgH-1));
         const int y0=int(sy),y1=std::min(y0+1,b.imgH-1);
@@ -250,6 +260,7 @@ void AaClipHeatmapFusion::add(const QRect& tile, const PreprocessResult& b,
     imageScore_=std::max(imageScore_,imageScore);
 }
 
+// 返回按覆盖次数求平均后的全图热力图
 QVector<float> AaClipHeatmapFusion::averaged() const {
     QVector<float> result(sums_.size());
     for(int i=0;i<sums_.size();++i) {
@@ -259,6 +270,7 @@ QVector<float> AaClipHeatmapFusion::averaged() const {
     return result;
 }
 
+// 按像素阈值在融合热力图上做连通域生成检测框（图像分数低于阈值时返回空）
 QVector<Detection> AaClipHeatmapFusion::regions(const AaClipConfig& config, double threshold,
                                              const QHash<QString,int>& classIds) const {
     if(!config.pixelThreshold)throw InferError(QStringLiteral("融合定位需要校准后的像素阈值"));
@@ -267,7 +279,6 @@ QVector<Detection> AaClipHeatmapFusion::regions(const AaClipConfig& config, doub
     thresholdValue(QJsonValue(*config.pixelThreshold),"pixel_threshold");
     const auto heat=averaged();
     QVector<Detection> results;
-    // Image screening is parent-level (max window score), not a per-window mask.
     if(imageScore_<threshold)return results;
     std::vector<bool> visited(size_t(heat.size()),false);
     std::vector<int> queue;
@@ -299,6 +310,7 @@ QVector<Detection> AaClipHeatmapFusion::regions(const AaClipConfig& config, doub
     return results;
 }
 
+// 由 AA-CLIP 单窗口输出生成检测结果（有像素阈值时走融合定位，否则整窗一个框）
 QVector<Detection> aaClipRegions(double score, const QVector<float>& heat,
     const PreprocessResult& b, const AaClipConfig& config, double threshold,
     const QHash<QString,int>& classIds) {
@@ -317,4 +329,4 @@ QVector<Detection> aaClipRegions(double score, const QVector<float>& heat,
     d.width=d.x2;d.height=d.y2;d.area=d.width*d.height;
     return {d};
 }
-} // namespace weld
+}

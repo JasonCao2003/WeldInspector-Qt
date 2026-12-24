@@ -6,10 +6,9 @@
 namespace weld::dr {
 namespace {
 
-/// cm → mm 的换算因子。
 constexpr double kCmillimetersToMillimeters = 10.0;
 
-}  // namespace
+}
 
 PixelSpacing::PixelSpacing(double x, double y, const QString& unit, Source source)
     : x_(x), y_(y), unit_(unit), source_(source) {}
@@ -36,13 +35,6 @@ void PixelSpacing::set(double x, double y, const QString& unit, Source source) {
 }
 
 PixelSpacing PixelSpacing::fromDicomString(const QString& text) {
-    // DICOM 的 PixelSpacing 是反斜杠分隔的 **反向斜杠字符串**（不是 JSON），
-    // 形如 "0.2\0.2"。多值时只取第一个（见头文件说明）。
-    //
-    // ⚠️ 但解码端（RawDecoder::normalizeDicomText）为了给 TagViewer 展示，
-    //    会把多值分隔符拼成 " / "。这里两种都要认 —— 否则从**真 DICOM**
-    //    读到的间距永远解析失败（"0.0313 / 0.0313".toDouble() 失败），
-    //    复核页的刻度尺就永远退化成 px。
     QString trimmed = text.trimmed();
     trimmed.replace(QStringLiteral(" / "), QStringLiteral("\\"));
     if (trimmed.isEmpty()) return {};
@@ -51,7 +43,6 @@ PixelSpacing PixelSpacing::fromDicomString(const QString& text) {
     const double first = trimmed.split(QLatin1Char('\\')).first().trimmed().toDouble(&ok);
     if (!ok || first <= 0.0) return {};
 
-    // 第二个值能解析且与第一个不同 —— 说明是非等比采样，原样保留。
     const QStringList parts = trimmed.split(QLatin1Char('\\'));
     double second = first;
     if (parts.size() >= 2) {
@@ -100,4 +91,4 @@ QString pixelSpacingSourceName(PixelSpacing::Source source) {
     return QStringLiteral("默认值（未标定）");
 }
 
-}  // namespace weld::dr
+}

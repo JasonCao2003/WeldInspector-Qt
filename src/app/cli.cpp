@@ -10,6 +10,7 @@
 
 namespace weld {
 
+// 返回命令行帮助文本
 QString cliHelp() {
     return QStringLiteral(
         "焊缝智能评片系统 v%1\n"
@@ -139,7 +140,6 @@ CliOptions parseCli(const QStringList& arguments) {
             options.help = true;
             options.gui = false;
         } else {
-            // ⚠️ 不静默吞掉：敲错 flag 却没报错，用户会以为参数生效了。
             options.error = QStringLiteral("未知参数：%1（用 --help 查看用法）").arg(arg);
             options.gui = false;
             return options;
@@ -152,11 +152,10 @@ bool writeOutput(const CliOptions& options, const QString& text) {
     if (options.outputFile.isEmpty()) return false;
     const QString target = QFileInfo(options.outputFile).absoluteFilePath();
     QDir().mkpath(QFileInfo(target).absolutePath());
-    // QSaveFile 原子写：脚本可能在我们写完之前就来读。
     QSaveFile file(target);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
     file.write(text.toUtf8());
     return file.commit();
 }
 
-}  // namespace weld
+}

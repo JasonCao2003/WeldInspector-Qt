@@ -79,7 +79,6 @@ QVector<WeldRegion> decodeWelds(const float* data,int n,QSize size,int side,doub
         QPolygonF quad{center-u-v,center+u-v,center+u+v,center-u+v};
         for(auto& p:quad) p=clipped(p,size);
         if(polygonArea(quad)<16) continue;
-        // Align the upper long edge left-to-right before rectification.
         auto length=[&](int i){return QLineF(quad[i],quad[(i+1)%4]).length();};
         int first=std::max(length(0),length(2))>=std::max(length(1),length(3)) ? 0 : 1;
         if(quad[first].y()+quad[first+1].y()>quad[first+2].y()+quad[(first+3)%4].y()) first+=2;
@@ -169,6 +168,7 @@ WeldLocator::WeldLocator(const QString& path):impl_(std::make_unique<Impl>()) {
         throw InferError(QStringLiteral("焊缝定位模型输入或输出形状错误"));
 }
 
+// ❗ 在全图上定位旋转焊缝，逐条校正裁剪并调用缺陷模型，再把各焊缝的检测框映射回全图像素坐标。
 QVector<Detection> WeldLocator::detect(const QImage& image,const OnnxDetector& detector,
         double threshold,const QHash<QString,int>& classes,int* weldCount) const {
     if(image.isNull()) throw InferError(QStringLiteral("焊缝定位需要有效图像"));
@@ -177,7 +177,6 @@ QVector<Detection> WeldLocator::detect(const QImage& image,const OnnxDetector& d
     const Letterbox pad(gray.size(),m.side);
     const int plane=m.side*m.side;
     std::vector<float> pixels(3*plane,m.padding/255.f);
-    // Bilinear resize with half-pixel centers and replicated borders.
     for(int y=0;y<pad.h;++y) {
         const double v=std::max(0.,(y+.5)*gray.height()/pad.h-.5);
         const int iy=int(v);

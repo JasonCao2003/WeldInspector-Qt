@@ -1,8 +1,3 @@
-// 工具系统 + 画布导出 + 对话框的测试。
-//
-// 这批功能共享同一批不变量 ——「视图坐标与数据层坐标必须互逆」
-// 「导出的图必须与屏幕看到的一致」「直尺没有间距时要说清楚为什么没刻度」。
-// 散进已有的测试文件里会让这些不变量被拆散，也就没人盯着了。
 #include <QtTest>
 
 #include <QAction>
@@ -38,19 +33,13 @@ using namespace weld;
 
 namespace {
 
-/// 建一张有层次的测试影像（16bit 灰度渐变 + 一个亮斑）。
-///
-/// ⚠️ 必须**有层次**：局部 W/L 和黑度统计都要算分位 / 均值，
-/// 纯色图算出来全是常数，看起来「能跑」但根本测不出对错。
+// 建一张有层次的测试影像（16bit 灰度渐变 + 一个亮斑）
 dr::ImageData makeGradient(int width = 128, int height = 96) {
     dr::ImageData image = dr::ImageData::create(width, height);
     for (int y = 0; y < height; ++y) {
         quint16* line = image.mutableScanLine(y);
         if (line == nullptr) continue;
         for (int x = 0; x < width; ++x) {
-            // 下限 1000 而不是 0：黑度是 log10(I0/I)，I = 0 的像素没有
-            // 对数。夹具里出现 0 会让统计数对不上「像素总数」，
-            // 掩盖掉「黑度为负 / NaN」这类真问题。
             int value = 1000 + int(59000.0 * (x + y) / (width + height));
             if (x > width / 3 && x < 2 * width / 3 && y > height / 3 && y < 2 * height / 3) {
                 value = std::min(65535, value + 30000);
@@ -61,22 +50,21 @@ dr::ImageData makeGradient(int width = 128, int height = 96) {
     return image;
 }
 
-}  // namespace
+}
 
 class ToolSystemTest : public QObject {
     Q_OBJECT
 
 private slots:
-    // -- 工具分发 ---------------------------------------------------------
+    // 工具分发
     void toolModeSwitchClearsPendingDrag();
     void toolModeNamesAreNotEmpty();
 
-    // -- 局部窗宽窗位 -----------------------------------------------------
 
-    // -- 黑度 / 长度 ------------------------------------------------------
+    // 黑度 / 长度
     void densitometerRegionStatisticsAreConsistent();
 
-    // -- 导出（工具栏「另存为」的实现）-----------------------------------
+    // 导出（工具栏「另存为」的实现）
     void formatIsInferredFromExtension();
     void displayImageGoesThroughLut();
     void displayImageBurnsOverlaysAtImageEdges();
@@ -87,39 +75,34 @@ private slots:
     void exportOverwritesExistingFiles();
     void exportLeavesNoPartialFileOnFailure();
 
-    // -- 工具栏裁剪后的结构 -----------------------------------------------
+    // 工具栏裁剪后的结构
     void rulerIsNotAModeTool();
     void toolbarIconsFollowTheme();
 
-    // -- 快捷键自定义（M7）------------------------------------------------
+    // 快捷键自定义（M7）
     void shortcutRegisterNeedsStableId();
     void shortcutReservedKeysAreLocked();
     void shortcutConflictsAreDetected();
     void shortcutFactoryDefaultSurvivesOverride();
     void shortcutSettingsRoundTrip();
 
-    // -- 界面偏好持久化（M7）----------------------------------------------
+    // 界面偏好持久化（M7）
     void uiSettingsDefaultsAreSane();
     void uiSettingsRoundTrip();
     void uiSettingsRejectsIllegalSpacing();
     void zoomStepPercentRoundTrip();
     void configuredDataDirIsPersistedAndUsedByCreate();
 
-    // -- 对话框 -----------------------------------------------------------
+    // 对话框
     void tagViewerShowsPlaceholderForEmptyTable();
 };
 
-// -- 工具分发 --------------------------------------------------------------
 
 void ToolSystemTest::toolModeSwitchClearsPendingDrag() {
     dr::ImageCanvas canvas;
     canvas.setImage(makeGradient());
 
-    // 完整的一次手势（按下→拖动→松手）应当产出一个框。
     QSignalSpy drawn(&canvas, &dr::ImageCanvas::overlayDrawn);
-    // ⚠️ 必须显式给 scenePos / globalPos。用已弃用的两参数构造时 Qt 会
-    //    补上 (0,0)，于是 viewToImage() 拿到的坐标全错 —— 事件照样
-    //    被处理，测试照样「通过」，但断言的其实是另一个位置。
     const auto send = [&canvas](QEvent::Type type, const QPointF& p, Qt::MouseButton button,
                                 Qt::MouseButtons buttons) {
         QMouseEvent e(type, p, p, p, button, buttons, Qt::NoModifier);
@@ -141,9 +124,6 @@ void ToolSystemTest::toolModeSwitchClearsPendingDrag() {
     sendRelease(QPoint(90, 70));
     QCOMPARE(drawn.count(), 1);
 
-    // ⚠️ 半途换工具：按下后不松手就切到「拖动画布」，再松手。
-    //    若 setToolMode 不清理拖拽状态，松手会按**旧**工具的逻辑提交
-    //    一个幽灵框 —— 用户体验是「我明明在拖画布，凭空多出一个框」。
     drawn.clear();
     canvas.setToolMode(dr::ImageCanvas::ToolMode::kDraw);
     sendPress(QPoint(40, 40));
@@ -155,9 +135,6 @@ void ToolSystemTest::toolModeSwitchClearsPendingDrag() {
 
 void ToolSystemTest::toolModeNamesAreNotEmpty() {
     dr::ImageCanvas canvas;
-    // ⚠️ 只有三个。工具栏裁剪到 11 项后，橡皮擦 / 窗宽窗位 / 放大镜 /
-    //    吸管 / 黑度计 / 长度 / 局部窗宽窗位全都没有按钮了，ToolMode 里的
-    //    对应取值也一并删掉 —— 选不中的枚举值是在向读代码的人谎报能力。
     const dr::ImageCanvas::ToolMode modes[] = {
         dr::ImageCanvas::ToolMode::kInspect,
         dr::ImageCanvas::ToolMode::kDraw,
@@ -175,21 +152,17 @@ void ToolSystemTest::densitometerRegionStatisticsAreConsistent() {
     const dr::ImageData image = makeGradient(64, 64);
 
     dr::Densitometer meter;
-    QVERIFY(!meter.isCalibrated());  ///< 构造即未标定
+    QVERIFY(!meter.isCalibrated());
 
-    // 降级策略：本图最大值当基准 → 能测出数，但标为相对值。
     meter.calibrateFromImage(image);
     QVERIFY(meter.isCalibrated());
     QVERIFY(meter.isRelative());
     QCOMPARE(meter.referenceSource(), dr::Densitometer::ReferenceSource::kImageMax);
 
-    // 人工打点 → 绝对黑度，可跨图比。
     meter.setReferenceGray(60000.0);
     QVERIFY(!meter.isRelative());
     QCOMPARE(meter.referenceSource(), dr::Densitometer::ReferenceSource::kPunched);
 
-    // 全黑影像不能拿到有效基准：基准 0 会让 log10(0/v) = -inf，
-    // 所有读数变 NaN。此时必须报「无基准」，而不是给一个假基准。
     dr::Densitometer blank;
     dr::ImageData black = dr::ImageData::create(16, 16);
     blank.calibrateFromImage(black);
@@ -202,17 +175,14 @@ void ToolSystemTest::densitometerRegionStatisticsAreConsistent() {
              "均值必须落在 [min, max] 内");
     QVERIFY(all.standardDeviation > 0.0);
 
-    // 越界区域要被裁到影像范围内，而不是读越界内存。
     QCOMPARE(meter.measureRegion(image, QRect(-50, -50, 1000, 1000)).count, all.count);
     QCOMPARE(meter.measureRegion(image, QRect(500, 500, 10, 10)).count, quint64(0));
 
-    // 单点读数：亮处黑度小、暗处黑度大。
     const double onBright = meter.measure(image.scanLine(32)[32]);
     const double onDark = meter.measure(image.scanLine(0)[0]);
     QVERIFY(!std::isnan(onBright) && !std::isnan(onDark));
     QVERIFY2(onBright < onDark, "亮处黑度必须小于暗处黑度");
 }
-// -- 导出 -----------------------------------------------------------------
 
 void ToolSystemTest::formatIsInferredFromExtension() {
     using namespace dr::io;
@@ -234,7 +204,6 @@ void ToolSystemTest::formatIsInferredFromExtension() {
         QCOMPARE(format, item.expected);
     }
 
-    // 认不出来的**不得**改写出参 —— 调用方会保留先前选中的格式。
     ExportFormat untouched = ExportFormat::kJpeg;
     QVERIFY(!exportFormatFromExtension(QStringLiteral("xyz"), &untouched));
     QCOMPARE(untouched, ExportFormat::kJpeg);
@@ -249,16 +218,12 @@ void ToolSystemTest::displayImageGoesThroughLut() {
 
     dr::WindowLevelLut lut;
     lut.setDefaultFromImage(image);
-    // 刻意用**极端**的窗宽窗位，让「有没有走 LUT」一眼可辨。
     lut.rebuild(200, 3000);
 
     const QImage rendered = dr::io::renderDisplayImage(image, lut, {}, false);
     QCOMPARE(rendered.width(), 64);
     QCOMPARE(rendered.height(), 64);
 
-    // ⚠️ 关键断言：若导出时直接取高 8 位（`raw >> 8`），像素会是
-    //    原始灰度的高位，落在 3~51 这个窄带里；走 LUT 之后像素会
-    //    铺满 0~255。对比两者即可证明 LUT 真的起了作用。
     int minRaw = 255;
     int maxRaw = 0;
     for (int y = 0; y < 64; ++y) {
@@ -287,7 +252,7 @@ void ToolSystemTest::displayImageGoesThroughLut() {
 void ToolSystemTest::displayImageBurnsOverlaysAtImageEdges() {
     const dr::ImageData image = makeGradient(64, 64);
     dr::WindowLevelLut lut;
-    lut.rebuild(65535, 32768);  ///< 全量程：底图纯白，叠加框一眼可见
+    lut.rebuild(65535, 32768);
     lut.setInverted(false);
 
     dr::DefectOverlay corner;
@@ -298,14 +263,11 @@ void ToolSystemTest::displayImageBurnsOverlaysAtImageEdges() {
     const QImage rendered = dr::io::renderDisplayImage(image, lut, {corner}, true);
     QCOMPARE(rendered.size(), QSize(64, 64));
 
-    // 框的左上角就在 (0,0) —— 标签必须被**推回图内**而不是画在图外，
-    // 否则留痕图上只有一条框线、没有类别名，评审方看不出框的是什么。
-    // 这里断言标签区域（框的正下方）有非底色像素。
     bool foundLabelPixels = false;
     for (int y = 24; y < 40 && !foundLabelPixels; ++y) {
         for (int x = 0; x < 64; ++x) {
             const QColor color = rendered.pixelColor(x, y);
-            if (color.lightness() < 128) {  ///< 深色标签底
+            if (color.lightness() < 128) {
                 foundLabelPixels = true;
                 break;
             }
@@ -315,7 +277,6 @@ void ToolSystemTest::displayImageBurnsOverlaysAtImageEdges() {
 }
 
 void ToolSystemTest::displayImageBurnOptionsAreIndependent() {
-    // 纯白底图：这样「深色像素」只可能来自标签，不会把底图的暗部误判成文字。
     dr::ImageData image = dr::ImageData::create(64, 64);
     for (int y = 0; y < 64; ++y) {
         quint16* line = image.mutableScanLine(y);
@@ -323,7 +284,7 @@ void ToolSystemTest::displayImageBurnOptionsAreIndependent() {
         for (int x = 0; x < 64; ++x) line[x] = 65535;
     }
     dr::WindowLevelLut lut;
-    lut.rebuild(65535, 32768);  ///< 全量程：65535 映射到纯白
+    lut.rebuild(65535, 32768);
     lut.setInverted(false);
 
     dr::DefectOverlay box;
@@ -331,8 +292,6 @@ void ToolSystemTest::displayImageBurnOptionsAreIndependent() {
     box.cornerB = QPointF(50, 50);
     box.label = QStringLiteral("裂纹");
 
-    // 标签画在框上沿外侧（y 约 15~28），比框线深得多 —— 用作「有没有文字」
-    // 的判据。框线是亮红 (#FF4D4F)，不会误判。
     auto hasDarkPixels = [](const QImage& img) {
         for (int y = 6; y < 29; ++y) {
             for (int x = 0; x < img.width(); ++x) {
@@ -348,7 +307,6 @@ void ToolSystemTest::displayImageBurnOptionsAreIndependent() {
     const QImage withoutText = dr::io::renderDisplayImage(image, lut, {box}, true, -1, false);
     QVERIFY2(!hasDarkPixels(withoutText), "关掉文字后框上沿仍出现标签");
 
-    // 完全不烧录：与「无叠加」逐点相等（一像素都不动）。
     const QImage plain = dr::io::renderDisplayImage(image, lut, {}, false);
     const QImage notBurned = dr::io::renderDisplayImage(image, lut, {box}, false, -1, true);
     QCOMPARE(notBurned, plain);
@@ -361,9 +319,6 @@ void ToolSystemTest::gray16KeepsOriginalPixelValues() {
     QCOMPARE(rendered.size(), QSize(48, 32));
     QCOMPARE(rendered.format(), QImage::Format_Grayscale16);
 
-    // ⚠️ 必须**逐点相等**，不是「差不多」。16bit 归档件的价值就在于
-    //    别的软件能按同样的像素值重算黑度；一旦经过 8bit 中转，
-    //    高灰度区的分辨率就永久丢了。
     bool allEqual = true;
     for (int y = 0; y < 32 && allEqual; ++y) {
         const quint16* src = image.scanLine(y);
@@ -400,8 +355,6 @@ void ToolSystemTest::exportWritesBothImageAndJson() {
 
     const QImage rendered = dr::io::renderDisplayImage(image, lut, {box}, true);
 
-    // JSON 用**真实的构造器**产出，而不是手写一个 stub ——
-    // 手写的 stub 永远和真实结构一致，于是回读校验等于什么也没验。
     QVector<QVariantMap> payload;
     QVariantMap item;
     item.insert(QStringLiteral("class_name"), QStringLiteral("未熔合"));
@@ -425,21 +378,13 @@ void ToolSystemTest::exportWritesBothImageAndJson() {
     QVERIFY(result.imageBytes > 0);
     QCOMPARE(result.jsonBytes, json.toUtf8().size());
 
-    // ⚠️ JSON 里写的 imagePath 必须等于**实际写出的图**的文件名 —— 否则
-    //    labelme 按 imagePath 找不到底图，标注就悬空了。调用方按
-    //    exportImageFileName() 推算这个值，这里校验两者同一套规则。
     QCOMPARE(dr::io::exportImageFileName(base, options.format),
              QFileInfo(result.imagePath).fileName());
 
-    // ⚠️ 回读校验：只断言「文件存在且字节数 > 0」是不够的 ——
-    //    写坏一半的 PNG 同样满足这两条。必须真的读回来、尺寸对得上，
-    //    才能说明归档件是可用的。
     QImage readBack(result.imagePath);
     QVERIFY2(!readBack.isNull(), "导出的 PNG 读不回来 —— 文件是坏的");
     QCOMPARE(readBack.size(), rendered.size());
 
-    // JSON 必须能被自家的 labelme 读取器吃下（导出/导入闭环）。
-    // 只校验「是合法 JSON」的话，字段名写错了也照样通过。
     QFile jsonFile(result.jsonPath);
     QVERIFY(jsonFile.open(QIODevice::ReadOnly));
     const QJsonDocument document = QJsonDocument::fromJson(jsonFile.readAll());
@@ -450,9 +395,6 @@ void ToolSystemTest::exportWritesBothImageAndJson() {
              "导出的 JSON 缺少 labelme 的 shapes 字段");
     QCOMPARE(document.object().value(QStringLiteral("imageWidth")).toInt(), 64);
 
-    // ⚠️ 真正的闭环：用自家的 labelme 读取器把导出的 JSON 读回来，
-    //    坐标必须一致。只校验「是合法 JSON」的话，字段名写错、
-    //    坐标缩放写反，测试都会绿。
     const QVector<LabelmeShape> shapes = readLabelme(result.jsonPath);
     QCOMPARE(shapes.size(), 1);
     QCOMPARE(shapes.first().label, QStringLiteral("未熔合"));
@@ -461,20 +403,16 @@ void ToolSystemTest::exportWritesBothImageAndJson() {
     QCOMPARE(shapes.first().xMax, 40.0);
     QCOMPARE(shapes.first().yMax, 35.0);
 
-    // ⚠️ 不带扩展名时要自动补上 —— 用户在文件对话框里常常不写后缀。
     const dr::io::ExportResult noSuffix =
         dr::io::exportImageAndJson(QDir(dir.path()).filePath(QStringLiteral("case2")), options,
                                    rendered, json);
     QVERIFY2(noSuffix.ok, qPrintable(noSuffix.error));
     QVERIFY(noSuffix.imagePath.endsWith(QStringLiteral(".png")));
 
-    // ⚠️ 选了 PNG 但文件名写成 a.jpg 时，**不能**产出 a.jpg.png ——
-    //    要先剥掉用户写的后缀，按 format 重新补。
     const dr::io::ExportResult wrongSuffix = dr::io::exportImageAndJson(
         QDir(dir.path()).filePath(QStringLiteral("case3.jpg")), options, rendered, json);
     QVERIFY2(wrongSuffix.ok, qPrintable(wrongSuffix.error));
     QCOMPARE(QFileInfo(wrongSuffix.imagePath).fileName(), QStringLiteral("case3.png"));
-    // 剥后缀的规则也要在 exportImageFileName 里一致体现。
     QCOMPARE(dr::io::exportImageFileName(QDir(dir.path()).filePath(QStringLiteral("case3.jpg")),
                                          options.format),
              QStringLiteral("case3.png"));
@@ -490,11 +428,8 @@ void ToolSystemTest::exportRefusesNullImage() {
         QStringLiteral("{}"));
     QVERIFY(!result.ok);
     QVERIFY(!result.error.isEmpty());
-    // 失败时**不得留下任何文件**，连 JSON 都不行 —— 「有 JSON 没图」
-    // 会让回读按标注找不到底图。
     QCOMPARE(QDir(dir.path()).entryList(QDir::Files).size(), 0);
 
-    // 空路径同样要拒绝，而不是写到当前目录去。
     const dr::io::ExportResult blankPath = dr::io::exportImageAndJson(
         QStringLiteral("   "), options, QImage(4, 4, QImage::Format_Grayscale8), QString());
     QVERIFY(!blankPath.ok);
@@ -519,14 +454,12 @@ void ToolSystemTest::exportOverwritesExistingFiles() {
                                        QStringLiteral("{\"v\":2,\"more\":true}"))
                 .ok);
 
-    // 第二次必须真的覆盖了（Windows 上 rename 到已存在的路径会失败）。
     QFile json(base + QStringLiteral(".json"));
     QVERIFY(json.open(QIODevice::ReadOnly));
     const QByteArray content = json.readAll();
     json.close();
     QVERIFY2(content.contains("more"), "第二次导出没有覆盖旧文件");
 
-    // 且不得留下 .part 残骸。
     for (const QString& name : QDir(dir.path()).entryList(QDir::Files)) {
         QVERIFY2(!name.endsWith(QStringLiteral(".part")),
                  qPrintable(QStringLiteral("留下了临时文件 %1").arg(name)));
@@ -537,7 +470,6 @@ void ToolSystemTest::exportLeavesNoPartialFileOnFailure() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
 
-    // 指向一个**不存在**的目录：写入必然失败。
     const QString base =
         QDir(dir.path()).filePath(QStringLiteral("no_such_dir/a.png"));
     dr::io::ExportOptions options;
@@ -557,35 +489,26 @@ void ToolSystemTest::exportLeavesNoPartialFileOnFailure() {
     QVERIFY(!result.error.isEmpty());
 }
 
-// -- 工具栏结构 -----------------------------------------------------------
 
 void ToolSystemTest::rulerIsNotAModeTool() {
-    // 结构性断言：拖动 / 框选 / 直尺 三个可勾选工具在**同一个互斥组**里，
-    // 复核页「同时只能有一个功能在按」。
     QWidget owner;
     dr::ToolBarBuilder::Actions actions;
-    // 单行工具栏：13 项放得下，两行会让画布白白少一行高度。
     const QList<QToolBar*> bars = dr::ToolBarBuilder::build(&owner, &owner, &actions);
     QCOMPARE(bars.size(), 1);
 
     QVERIFY(actions.tool.ruler != nullptr);
     QVERIFY(actions.tool.ruler->isCheckable());
 
-    // 三个工具都在互斥组里（默认仍是「框选区域」，复核页会改成「拖动画布」）。
     QCOMPARE(actions.toolGroup->actions().size(), 3);
     QVERIFY(actions.toolGroup->actions().contains(actions.tool.ruler));
     QVERIFY(actions.toolGroup->actions().contains(actions.tool.reviewBox));
     QVERIFY(actions.toolGroup->actions().contains(actions.tool.pan));
     QVERIFY(actions.tool.reviewBox->isChecked());
 
-    // 数量与 header 里声明的一致 —— 头文件少改一处，测试就红。
     QCOMPARE(actions.view.count(), 10);
     QCOMPARE(actions.tool.count(), 3);
     QCOMPARE(actions.count(), 13);
 
-    // ⚠️ 每个动作都必须是**自己的**图标，不能用系统的通用图标兜底。
-    //    此前 47 个动作全用 QStyle::standardIcon，「上一页箭头」被拿来当
-    //    「水平镜像」—— 图标与功能对不上，等于白放。
     QSet<QString> iconKeys;
     for (QAction* action : bars.at(0)->actions()) {
         if (action->isSeparator()) continue;
@@ -593,7 +516,6 @@ void ToolSystemTest::rulerIsNotAModeTool() {
                  qPrintable(QStringLiteral("动作「%1」没有图标").arg(action->text())));
         const QImage image = action->icon().pixmap(24, 24).toImage();
         QVERIFY2(!image.isNull(), "图标取不出 pixmap");
-        // 24×24 里必须真的画了东西（不是全透明）。
         bool painted = false;
         for (int y = 0; y < image.height() && !painted; ++y) {
             for (int x = 0; x < image.width(); ++x) {
@@ -607,15 +529,10 @@ void ToolSystemTest::rulerIsNotAModeTool() {
                                         .arg(action->text())));
         iconKeys.insert(QString::number(action->icon().cacheKey()));
     }
-    // 13 个动作要有 13 个**互不相同**的图标 —— 有重复就说明有动作
-    // 拿错了图标（复制粘贴时最容易发生）。
     QCOMPARE(iconKeys.size(), 13);
 }
 
 void ToolSystemTest::toolbarIconsFollowTheme() {
-    // ⚠️ 图标颜色是 build() 时按**当前调色板**烘进 QPixmap 的。切到浅色主题
-    //    后若不重画，一排浅色线条图标落在白底上会糊成一片 —— 而界面上
-    //    看不出来「是图标颜色错了」还是「按钮没了」。
     QWidget darkOwner;
     QPalette darkPalette = darkOwner.palette();
     darkPalette.setColor(QPalette::ButtonText, QColor(0xD4, 0xD4, 0xD4));
@@ -631,7 +548,6 @@ void ToolSystemTest::toolbarIconsFollowTheme() {
     const QImage before = fit->icon().pixmap(24, 24).toImage();
     QVERIFY(!before.isNull());
 
-    // 换一个浅色调色板，重新渲染 —— 图标必须跟着变。
     QWidget lightOwner;
     QPalette lightPalette = lightOwner.palette();
     lightPalette.setColor(QPalette::ButtonText, QColor(0x1E, 0x1E, 0x1E));
@@ -642,15 +558,9 @@ void ToolSystemTest::toolbarIconsFollowTheme() {
     QVERIFY2(before != after, "切主题后工具栏图标没有重画（仍用旧调色板颜色）");
 }
 
-// -- 快捷键自定义（M7）------------------------------------------------------
 
 namespace {
 
-/// 把 QSettings 指向一个临时目录，避免污染用户真实的配置。
-///
-/// ⚠️ 不隔离的话，测试会把 `shortcuts/...` 写进 ~/.config，跑一次测试就
-///    改掉了开发机上的快捷键设置 —— 而且下次跑测试时读到的是上一次
-///    测试留下的值，测试之间互相影响。
 class SettingsSandbox {
 public:
     explicit SettingsSandbox(const QString& dir) {
@@ -659,15 +569,11 @@ public:
         QCoreApplication::setOrganizationName(QStringLiteral("WeldInspectorTest"));
         QCoreApplication::setApplicationName(QStringLiteral("shortcut_test"));
     }
-    // ⚠️ 析构里**不能** clear()。round-trip 用例是「第一个作用域 save，
-    //    第二个作用域 load」—— 中间正是一次析构。在析构里清空，数据
-    //    还没被读走就没了，用例会以「设置没持久化」的假象失败。
-    //    隔离靠的是每个用例各自的临时目录（setPath 指向它），
-    //    不需要清空。
+    // 析构里不能 clear()
     ~SettingsSandbox() = default;
 };
 
-/// 造一个带 id 与快捷键的动作。
+// 造一个带 id 与快捷键的动作
 QAction* makeAction(QObject* parent, const QString& id, const QKeySequence& sequence) {
     auto* action = new QAction(parent);
     action->setObjectName(id);
@@ -676,21 +582,18 @@ QAction* makeAction(QObject* parent, const QString& id, const QKeySequence& sequ
     return action;
 }
 
-}  // namespace
+}
 
 void ToolSystemTest::shortcutRegisterNeedsStableId() {
     QObject owner;
     ShortcutManager manager;
 
-    // ⚠️ objectName 为空就没法稳定寻址。绝不能退回用 text 当键 ——
-    //    text 会随翻译变化，用户的设置会一夜之间失效。
     auto* nameless = makeAction(&owner, QString(), QKeySequence(QStringLiteral("Ctrl+A")));
     QVERIFY2(!manager.registerAction(nameless), "没有 objectName 的动作不该注册成功");
 
     QVERIFY(manager.registerAction(
         makeAction(&owner, QStringLiteral("Good"), QKeySequence(QStringLiteral("Ctrl+B")))));
     QVERIFY(manager.actionIds().contains(QStringLiteral("Good")));
-    // 重复注册不该覆盖已有默认值。
     auto* duplicate = makeAction(&owner, QStringLiteral("Good"),
                                  QKeySequence(QStringLiteral("Ctrl+Z")));
     QVERIFY(!manager.registerAction(duplicate));
@@ -702,7 +605,6 @@ void ToolSystemTest::shortcutReservedKeysAreLocked() {
     QObject owner;
     ShortcutManager manager;
 
-    // Esc 是取消模态的退路，放开它用户会把退路改没。
     auto* cancel = makeAction(&owner, QStringLiteral("Cancel"), QKeySequence(Qt::Key_Escape));
     QVERIFY(manager.registerAction(cancel));
     QVERIFY2(!manager.isCustomizable(QStringLiteral("Cancel")), "Esc 不该允许自定义");
@@ -710,12 +612,10 @@ void ToolSystemTest::shortcutReservedKeysAreLocked() {
                                   QKeySequence(QStringLiteral("Ctrl+K"))),
              "保留键被改掉了");
 
-    // 空格同理（「拖动画布」的临时修饰）。
     auto* pan = makeAction(&owner, QStringLiteral("Pan"), QKeySequence(Qt::Key_Space));
     QVERIFY(manager.registerAction(pan));
     QVERIFY(!manager.isCustomizable(QStringLiteral("Pan")));
 
-    // 带修饰符的组合是安全的。
     auto* normal = makeAction(&owner, QStringLiteral("Normal"),
                               QKeySequence(QStringLiteral("Ctrl+R")));
     QVERIFY(manager.registerAction(normal));
@@ -739,7 +639,6 @@ void ToolSystemTest::shortcutConflictsAreDetected() {
     auto* third = makeAction(&owner, QStringLiteral("Third"),
                              QKeySequence(QStringLiteral("Ctrl+U")));
     third->setText(QStringLiteral("第三个"));
-    // 故意不绑定的动作不算冲突。
     auto* unbound = makeAction(&owner, QStringLiteral("Unbound"), QKeySequence());
     unbound->setText(QStringLiteral("没绑定"));
 
@@ -747,8 +646,6 @@ void ToolSystemTest::shortcutConflictsAreDetected() {
         QVERIFY(manager.registerAction(action));
     }
 
-    // ⚠️ Qt 对同键多动作**不报错**，只是其中一个永远不触发。
-    //    不主动检出的话，用户只会觉得「这个按钮坏了」。
     const QHash<QString, QStringList> conflicts = manager.conflicts();
     QCOMPARE(conflicts.size(), 2);
     QVERIFY(conflicts.contains(QStringLiteral("First")));
@@ -757,7 +654,6 @@ void ToolSystemTest::shortcutConflictsAreDetected() {
     QVERIFY(!conflicts.contains(QStringLiteral("Unbound")));
     QVERIFY(conflicts.value(QStringLiteral("First")).contains(QStringLiteral("第二个")));
 
-    // 改掉一个，冲突消失。
     QVERIFY(manager.setSequence(QStringLiteral("Second"),
                                 QKeySequence(QStringLiteral("Ctrl+Shift+T"))));
     QVERIFY2(manager.conflicts().isEmpty(), "改掉冲突键之后仍报冲突");
@@ -778,8 +674,6 @@ void ToolSystemTest::shortcutFactoryDefaultSurvivesOverride() {
     QVERIFY(manager.setSequence(QStringLiteral("Fit"), QKeySequence(QStringLiteral("F5"))));
     QCOMPARE(manager.current(QStringLiteral("Fit")), QKeySequence(QStringLiteral("F5")));
 
-    // ⚠️ 出厂默认要在**任何覆盖之前**抓。「恢复默认」若恢复成上次改过的值，
-    //    这个按钮就永久失去了意义。
     QCOMPARE(manager.defaultSequence(QStringLiteral("Fit")),
              QKeySequence(QStringLiteral("Ctrl+0")));
     manager.resetToDefaults();
@@ -808,7 +702,6 @@ void ToolSystemTest::shortcutSettingsRoundTrip() {
     }
 
     {
-        // 新建动作（默认值一致），再 load —— 应读回用户改过的那一条。
         SettingsSandbox sandbox(dir.path());
         QObject owner;
         ShortcutManager manager;
@@ -822,15 +715,11 @@ void ToolSystemTest::shortcutSettingsRoundTrip() {
 
         QCOMPARE(manager.current(QStringLiteral("Reset")),
                  QKeySequence(QStringLiteral("Ctrl+Shift+R")));
-        // 没改过的保持默认 —— 与默认相同的项不该被写进设置文件，
-        // 否则以后发布新默认值时老用户会被旧值钉住。
         QCOMPARE(manager.current(QStringLiteral("Fit")),
                  QKeySequence(QStringLiteral("Ctrl+0")));
     }
 
     {
-        // 用户把某个快捷键「清除」（设为无）也要能持久化 —— 空值是有
-        // 意义的设置，不能被当成「没设置」而忽略。
         SettingsSandbox sandbox(dir.path());
         QObject owner;
         ShortcutManager manager;
@@ -854,19 +743,15 @@ void ToolSystemTest::shortcutSettingsRoundTrip() {
     }
 }
 
-// -- 界面偏好持久化（M7）----------------------------------------------------
 
 void ToolSystemTest::uiSettingsDefaultsAreSane() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     SettingsSandbox sandbox(dir.path());
 
-    // 一次都没设过时必须有可用的默认值，而不是 0 / 空。
     QVERIFY2(UiSettings::darkTheme(), "深色应是默认（暗环境读片）");
     QVERIFY2(UiSettings::crosshairVisible(), "十字光标默认开");
     QVERIFY2(!UiSettings::rulerSync(), "标尺默认关（它要占画布边缘）");
-    // ⚠️ 默认 0.2 而不是 1.0：DR 平板通常在 0.1~0.4 mm/px，
-    //    1.0 会让所有 mm 读数差一个数量级，而「看着像真的」最危险。
     QCOMPARE(UiSettings::defaultPixelSpacing(), 0.2);
 }
 
@@ -895,7 +780,6 @@ void ToolSystemTest::uiSettingsRejectsIllegalSpacing() {
     SettingsSandbox sandbox(dir.path());
 
     UiSettings::setDefaultPixelSpacing(0.2);
-    // 非法值不该被写进去 —— 负间距会让所有 mm 读数静默算错。
     UiSettings::setDefaultPixelSpacing(0.0);
     QCOMPARE(UiSettings::defaultPixelSpacing(), 0.2);
     UiSettings::setDefaultPixelSpacing(-1.0);
@@ -903,7 +787,6 @@ void ToolSystemTest::uiSettingsRejectsIllegalSpacing() {
     UiSettings::setDefaultPixelSpacing(1e6);
     QCOMPARE(UiSettings::defaultPixelSpacing(), 0.2);
 
-    // 设置文件被手改成非法值时也要回落，而不是原样读出来。
     QSettings settings;
     settings.setValue(QStringLiteral("ui/defaultPixelSpacing"), -3.0);
     settings.sync();
@@ -916,12 +799,10 @@ void ToolSystemTest::zoomStepPercentRoundTrip() {
     QVERIFY(dir.isValid());
     SettingsSandbox sandbox(dir.path());
 
-    // 默认 15%（老值是每格 0.15%，滚半天看不出变化）。
     QCOMPARE(UiSettings::zoomStepPercent(), 15);
     UiSettings::setZoomStepPercent(40);
     QCOMPARE(UiSettings::zoomStepPercent(), 40);
 
-    // 非法值不写 —— 太小用户会觉得「滚了没反应」，太大一格冲到底。
     UiSettings::setZoomStepPercent(1);
     QCOMPARE(UiSettings::zoomStepPercent(), 40);
     UiSettings::setZoomStepPercent(1000);
@@ -941,12 +822,10 @@ void ToolSystemTest::configuredDataDirIsPersistedAndUsedByCreate() {
     }
     {
         SettingsSandbox sandbox(sandboxDir.path());
-        // 显式 --data-dir 为空时，create() 应读取已配置的数据目录。
         const AppPaths paths = AppPaths::create();
         QCOMPARE(QDir(paths.dataDir).absolutePath(), QDir(dataDir.path()).absolutePath());
         QVERIFY(QDir(paths.imagesDir()).exists());
 
-        // 清掉，别留给同进程的其它用例。
         AppPaths::setConfiguredDataDir(QString());
     }
     {
@@ -955,10 +834,8 @@ void ToolSystemTest::configuredDataDirIsPersistedAndUsedByCreate() {
     }
 }
 
-// -- 对话框 ---------------------------------------------------------------
 
 void ToolSystemTest::tagViewerShowsPlaceholderForEmptyTable() {
-    // 空表必须明说，不能只留一棵空树 —— 用户会以为是 DICOM 没读出来。
     dr::TagViewerDialog empty;
     empty.setTags({}, QStringLiteral("无 Tag"));
     auto* tree = empty.findChild<QTreeWidget*>();

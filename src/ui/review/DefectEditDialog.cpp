@@ -7,15 +7,15 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "ui/defect_names.h"
 #include "ui/review/DefectFields.h"
 
 namespace weld {
 namespace {
 
-/// 缺陷等级可选值（1 最严重）。与 Web 端一致。
 constexpr int kReviewSeverities[] = {1, 2, 3, 4};
 
-}  // namespace
+}
 
 DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial& initial,
                                    bool deleted, QWidget* parent, bool creatingNew)
@@ -38,16 +38,17 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
 
     comboClass_ = new QComboBox(this);
     if (classNames.isEmpty()) {
-        comboClass_->addItem(initial.className.isEmpty() ? QStringLiteral("未分类") : initial.className);
+        const QString name = initial.className;
+        comboClass_->addItem(name.isEmpty() ? QStringLiteral("未分类") : defectDisplayName(name),
+                             name);
     } else {
-        comboClass_->addItems(classNames);
-        const int index = comboClass_->findText(initial.className);
+        for (const QString& name : classNames)
+            comboClass_->addItem(defectDisplayName(name), name);
+        const int index = comboClass_->findData(initial.className);
         if (index >= 0) {
             comboClass_->setCurrentIndex(index);
         } else if (!initial.className.isEmpty()) {
-            // 库里存的类别名不在候选里（被改名 / 模型换过）时补进去，
-            // 不能让用户看到别的名字又被静默保存成候选里的第一项。
-            comboClass_->addItem(initial.className);
+            comboClass_->addItem(defectDisplayName(initial.className), initial.className);
             comboClass_->setCurrentIndex(comboClass_->count() - 1);
         }
     }
@@ -63,7 +64,6 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
     }
     form->addRow(QStringLiteral("缺陷等级"), comboSeverity_);
 
-    // 超标：三态。「未定级」必须读回 nullopt，不能与「否」混为一谈。
     comboOverLimit_ = new QComboBox(this);
     comboOverLimit_->addItem(QStringLiteral("未定级"), noOverLimitData());
     comboOverLimit_->addItem(QStringLiteral("是"), QVariant(1));
@@ -75,7 +75,6 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
     }
     form->addRow(QStringLiteral("超标"), comboOverLimit_);
 
-    // 来源：AI / 人工 / 复核（值取 defect_result.source 的原始串）。
     comboSource_ = new QComboBox(this);
     comboSource_->addItem(QStringLiteral("人工"), QStringLiteral("MANUAL"));
     comboSource_->addItem(QStringLiteral("复核"), QStringLiteral("REVIEW"));
@@ -88,8 +87,6 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
 
     root->addLayout(form);
 
-    // ⚠️ 已删除的缺陷只给「恢复」。改一条已经不在结果里的缺陷的类别，
-    //    只是给审计链添乱。
     comboClass_->setEnabled(!deleted);
     comboSeverity_->setEnabled(!deleted);
     comboOverLimit_->setEnabled(!deleted);
@@ -106,7 +103,6 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
     });
     buttons->addWidget(save);
 
-    // 删除 / 恢复只对**已有的**缺陷有意义；补录新缺陷时这两个按钮会误导。
     if (!creatingNew) {
         auto* remove = new QPushButton(QStringLiteral("删除误检"), this);
         remove->setEnabled(!deleted);
@@ -135,14 +131,12 @@ DefectEditDialog::DefectEditDialog(const QStringList& classNames, const Initial&
 }
 
 QString DefectEditDialog::className() const {
-    return comboClass_ != nullptr ? comboClass_->currentText().trimmed() : QString();
+    return comboClass_ != nullptr ? comboClass_->currentData().toString().trimmed() : QString();
 }
 
 std::optional<int> DefectEditDialog::severity() const {
     if (comboSeverity_ == nullptr) return std::nullopt;
     const QVariant data = comboSeverity_->currentData();
-    // ⚠️「未定级」是无数据条目 —— 必须转 nullopt，不能拿 0 顶替，
-    //    否则「原本未定级」会被记成「已定为 0 级」。
     if (!data.isValid() || data.toInt() <= 0) return std::nullopt;
     return data.toInt();
 }
@@ -150,7 +144,6 @@ std::optional<int> DefectEditDialog::severity() const {
 std::optional<bool> DefectEditDialog::overLimit() const {
     if (comboOverLimit_ == nullptr) return std::nullopt;
     const QVariant data = comboOverLimit_->currentData();
-    // ⚠️「未定级」是无数据条目 —— 必须转 nullopt，不能拿 false 顶替。
     if (!data.isValid() || data.isNull()) return std::nullopt;
     return data.toInt() != 0;
 }
@@ -159,4 +152,4 @@ QString DefectEditDialog::source() const {
     return comboSource_ != nullptr ? comboSource_->currentData().toString() : QString();
 }
 
-}  // namespace weld
+}

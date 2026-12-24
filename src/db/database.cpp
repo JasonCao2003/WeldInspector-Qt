@@ -16,9 +16,9 @@
 namespace weld {
 namespace {
 
-/// sqlite3_stmt 的 RAII 包装：构造时 prepare，析构时 finalize。
 class Statement {
 public:
+    // 构造并 prepare 语句（失败则 stmt_ 置空）
     Statement(sqlite3* db, const QByteArray& sql) {
         if (sqlite3_prepare_v2(db, sql.constData(), sql.size(), &stmt_, nullptr) !=
             SQLITE_OK) {
@@ -38,7 +38,7 @@ private:
     sqlite3_stmt* stmt_ = nullptr;
 };
 
-/// 把 QVariant 绑到 stmt 上（第 1 个参数下标从 1 开始）。
+// 把 QVariant 绑到 stmt 上（第 1 个参数下标从 1 开始）
 void bindValue(sqlite3_stmt* stmt, int index, const QVariant& value) {
     switch (value.typeId()) {
         case qMetaTypeId<int>():
@@ -58,8 +58,6 @@ void bindValue(sqlite3_stmt* stmt, int index, const QVariant& value) {
             sqlite3_bind_int(stmt, index, value.toBool() ? 1 : 0);
             break;
         default: {
-            // 空值必须绑 null，不能绑空串 —— 否则 NOT NULL 判断与
-            // 「三态 is_over_limit」都会失真。
             if (!value.isValid() || value.isNull()) {
                 sqlite3_bind_null(stmt, index);
             } else {
@@ -72,7 +70,7 @@ void bindValue(sqlite3_stmt* stmt, int index, const QVariant& value) {
     }
 }
 
-/// 按列名取一行。sqlite3_column_name 在有行时才有效。
+// 按列名取一行
 QVariantMap readRow(sqlite3_stmt* stmt) {
     QVariantMap row;
     const int count = sqlite3_column_count(stmt);
@@ -89,7 +87,6 @@ QVariantMap readRow(sqlite3_stmt* stmt) {
                 row.insert(key, sqlite3_column_double(stmt, i));
                 break;
             case SQLITE_NULL:
-                // 保留 key 但值为 null —— 调用方据此区分「空」与「不存在」。
                 row.insert(key, QVariant());
                 break;
             default: {
@@ -104,7 +101,7 @@ QVariantMap readRow(sqlite3_stmt* stmt) {
     return row;
 }
 
-/// 字符串像 JSON 就解，否则原样返回。
+// 字符串像 JSON 就解，否则原样返回
 QVariant maybeJson(const QVariant& raw) {
     if (!raw.isValid() || raw.isNull()) return raw;
     const QString text = raw.toString().trimmed();
@@ -122,7 +119,7 @@ QVariant maybeJson(const QVariant& raw) {
     return raw;
 }
 
-}  // namespace
+}
 
 QString now() {
     return QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
@@ -143,7 +140,6 @@ Database::Database(const QString& path) : path_(QFileInfo(path).absoluteFilePath
 
     Guard guard(*this);
     execLocked(QStringLiteral("PRAGMA foreign_keys = ON"), {}, nullptr);
-    // WAL：读写不互相阻塞。
     execLocked(QStringLiteral("PRAGMA journal_mode = WAL"), {}, nullptr);
     execLocked(QStringLiteral("PRAGMA synchronous = NORMAL"), {}, nullptr);
 }
@@ -161,11 +157,6 @@ void Database::close() {
 }
 
 void Database::initSchema() {
-    // 三处候选，依次兜底：
-    //   1. 编译期 WELD_SCHEMA_SQL_PATH（开发 / 构建树，最可靠）
-    //   2. AppPaths::resourcePath（打包后：exe 同级或 share/ 下）
-    //   3. 两者都找不到 —— 明确报错并把**所有**候选路径打出来，
-    //      比一句「找不到资源」有用得多。
     QStringList tried;
 #ifdef WELD_SCHEMA_SQL_PATH
     const QString compiled = QStringLiteral(WELD_SCHEMA_SQL_PATH);
@@ -199,7 +190,6 @@ bool Database::runSchema(const QString& path) {
     }
 
     Guard guard(*this);
-    // executescript 一次跑完整脚本（含触发器），失败时整段不生效。
     char* message = nullptr;
     if (sqlite3_exec(handle_, script.toUtf8().constData(), nullptr, nullptr, &message) !=
         SQLITE_OK) {
@@ -311,11 +301,10 @@ qint64 Database::insert(const QString& sql, const QVariantList& params) {
 }
 
 Database::Transaction::Transaction(Database& db) : db_(&db) {
-    // 先取锁再 BEGIN：整个事务期间独占连接，多语句写入才是原子的。
     db_->mutex_.lock();
     bool ok = false;
     db_->execLocked(QStringLiteral("BEGIN"), {}, &ok);
-    if (!ok) done_ = true;  // BEGIN 失败就不要在析构里再 ROLLBACK
+    if (!ok) done_ = true;
 }
 
 Database::Transaction::Transaction(Transaction&& other) noexcept
@@ -393,4 +382,4 @@ QVariantMap Database::allSettings() const {
     return result;
 }
 
-}  // namespace weld
+}

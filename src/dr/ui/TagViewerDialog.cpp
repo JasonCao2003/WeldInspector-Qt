@@ -15,12 +15,11 @@
 namespace weld::dr {
 namespace {
 
-/// 列序。
 enum Column { kColTag = 0, kColVr, kColName, kColZh, kColValue, kColCount };
 
 constexpr int kRoleGroup = Qt::UserRole + 1;
 
-}  // namespace
+}
 
 TagViewerDialog::TagViewerDialog(QWidget* parent) : QDialog(parent) {
     buildUi();
@@ -28,7 +27,6 @@ TagViewerDialog::TagViewerDialog(QWidget* parent) : QDialog(parent) {
 
 void TagViewerDialog::buildUi() {
     setWindowTitle(QStringLiteral("DICOM Tag 信息"));
-    // 复核时经常要对照着 Tag 查设备参数，窗口不能太小。
     resize(820, 560);
 
     auto* root = new QVBoxLayout(this);
@@ -82,6 +80,9 @@ void TagViewerDialog::buildUi() {
     root->addWidget(tree_, 1);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    if (QPushButton* closeButton = buttons->button(QDialogButtonBox::Close)) {
+        closeButton->setText(QStringLiteral("关闭"));
+    }
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
 }
@@ -98,8 +99,6 @@ void TagViewerDialog::rebuildTree(const QVariantMap& tags) {
     placeholder_ = nullptr;
 
     if (tags.isEmpty()) {
-        // ⚠️ 空表必须**明说**，不能只留一棵空树 —— 用户会以为是 DICOM
-        //    没读出来，而不是「这个格式本来就没有 Tag」。
         auto* item = new QTreeWidgetItem(tree_);
         item->setText(kColName, QStringLiteral("(无 Tag 数据)"));
         item->setText(kColValue,
@@ -108,7 +107,6 @@ void TagViewerDialog::rebuildTree(const QVariantMap& tags) {
         return;
     }
 
-    // 按 Group 分组。QVariantMap 已按 key 排序，所以分组顺序稳定。
     QMap<QString, QTreeWidgetItem*> groups;
     for (auto it = tags.constBegin(); it != tags.constEnd(); ++it) {
         const QVariantMap entry = it.value().toMap();
@@ -139,8 +137,6 @@ void TagViewerDialog::rebuildTree(const QVariantMap& tags) {
 }
 
 void TagViewerDialog::onSearchChanged(const QString& text) {
-    // ⚠️ 清空搜索必须恢复**全部**可见。早先只按 keyword 过滤，
-    // 清空后节点仍然是隐藏的 —— 表现为「搜一次之后就再也看不到原来的字段」。
     applyFilter(tree_->topLevelItem(0));
     for (int i = 1; i < tree_->topLevelItemCount(); ++i) {
         applyFilter(tree_->topLevelItem(i));
@@ -165,7 +161,6 @@ void TagViewerDialog::applyFilter(QTreeWidgetItem* parent) {
         return;
     }
 
-    // 自身命中，或任一后代命中。
     bool selfHit = parent->text(kColName).contains(keyword, Qt::CaseInsensitive) ||
                    parent->text(kColZh).contains(keyword, Qt::CaseInsensitive) ||
                    parent->text(kColValue).contains(keyword, Qt::CaseInsensitive);
@@ -207,4 +202,4 @@ void TagViewerDialog::onCopyAll() {
                              QStringLiteral("已复制 %1 个字段到剪贴板。").arg(lines.size()));
 }
 
-}  // namespace weld::dr
+}

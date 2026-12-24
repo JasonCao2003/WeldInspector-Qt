@@ -9,7 +9,7 @@
 namespace weld {
 namespace {
 
-/// 四舍五入到 n 位小数（与 Python round(x, n) 的语义一致）。
+// 四舍五入到 n 位小数（与 Python round(x, n) 的语义一致）
 double roundTo(double value, int digits) {
     const double factor = std::pow(10.0, digits);
     return std::round(value * factor) / factor;
@@ -25,7 +25,7 @@ std::optional<double> metricValue(const QString& metric, const DefectMetrics& me
     return std::nullopt;
 }
 
-}  // namespace
+}
 
 QString shapeLabel(const QString& shape) {
     if (shape == QLatin1String(kShapePoint)) return QStringLiteral("点状");
@@ -61,8 +61,6 @@ DefectMetrics computeMetrics(double xMin, double yMin, double xMax, double yMax,
     metrics.heightPx = std::max(0.0, yMax - yMin);
     metrics.areaPx2 = metrics.widthPx * metrics.heightPx;
 
-    // ⚠️ 未标定时一律留 null，**严禁用 0** —— 0 会被判据当成「超标」或
-    // 「合格」，而真实含义是「未知」。
     if (!pixelSizeMm.has_value() || *pixelSizeMm <= 0.0) return metrics;
 
     const double widthMm = metrics.widthPx * *pixelSizeMm;
@@ -90,7 +88,6 @@ Judgement evaluateDefect(const DefectMetrics& metrics, const std::vector<Rule>& 
     result.hits.reserve(rules.size());
 
     for (const Rule& rule : rules) {
-        // 规则针对别的类别就跳过；classId 为空的规则适用于全部。
         if (rule.classId.has_value() && classId.has_value() && *rule.classId != *classId)
             continue;
 
@@ -104,7 +101,6 @@ Judgement evaluateDefect(const DefectMetrics& metrics, const std::vector<Rule>& 
         hit.remark = rule.remark;
 
         if (!actual.has_value()) {
-            // 未标定却要判 mm 类指标 —— 记一条未命中，并提示需要标定。
             hit.matched = false;
             hit.remark = QStringLiteral("需先做像质计标定");
             result.hits.push_back(hit);
@@ -122,7 +118,6 @@ Judgement evaluateDefect(const DefectMetrics& metrics, const std::vector<Rule>& 
         if (hit.matched) matched.push_back(hit);
 
     if (matched.empty()) {
-        // 没有命中 ⇒ 未定级（两个字段都空），而不是默认「合格」。
         return result;
     }
 
@@ -161,7 +156,6 @@ QString suggestGrade(const std::vector<Judgement>& judgements) {
             anyLevel = true;
         }
     }
-    // 一个都没定级 ⇒ 无从判断，待定。
     if (!anyLevel) return kGradePending;
     if (best <= 1) return kGradeRepair;
     if (best == 2) return kGradePending;
@@ -177,4 +171,4 @@ QJsonObject parseAcceptanceCriteria(const QString& raw) {
     return doc.object();
 }
 
-}  // namespace weld
+}

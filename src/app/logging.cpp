@@ -24,7 +24,6 @@ namespace {
 
 QMutex g_mutex;
 
-/// 单个日志文件 + 其轮转状态。
 struct SinkImpl {
     QString basePath;
     QString level;
@@ -32,18 +31,17 @@ struct SinkImpl {
     QTextStream stream;
     bool open = false;
     QDate date;
-    /// 当前文件里的记录条数（含打开时从磁盘数出的存量）。
     int entries = 0;
 };
 
-/// 记录头：`2026-09-30 17:05:12 [INFO] ...`。续行（traceback）不带它。
+// 记录头：2026-09-30 17:05:12 [INFO] ...
 bool isRecordHead(const QString& line) {
     static const QRegularExpression re(
         QStringLiteral("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} \\[[A-Z]+\\]"));
     return re.match(line.trimmed()).hasMatch();
 }
 
-/// 数一个日志文件里的记录条数（去尾空行后逐行判记录头）。
+// 数一个日志文件里的记录条数（去尾空行后逐行判记录头）
 int countEntriesInFile(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return 0;
@@ -67,7 +65,7 @@ int levelValue(const QString& level) {
     return 20;
 }
 
-/// 把字段值渲染成日志里的样子：空值给 ``-``，浮点去掉无意义的尾零。
+// 把字段值渲染成日志里的样子：空值给 -，浮点去掉无意义的尾零
 QString fmtField(const QVariant& value) {
     if (!value.isValid() || value.isNull()) return QStringLiteral("-");
     const QString text = value.toString();
@@ -75,9 +73,8 @@ QString fmtField(const QVariant& value) {
     return QString(text).replace(QLatin1Char('\n'), QLatin1Char(' '));
 }
 
-}  // namespace
+}
 
-/// Sink 定义放在 .cpp 里，避免头文件暴露 FILE* 等实现细节。
 struct Logger::Sink {
     SinkImpl impl;
 };
@@ -126,7 +123,7 @@ void Logger::setup(const QString& logDir, const QString& level, bool console,
 
     app_ = std::make_unique<Sink>();
     app_->impl.basePath = logDir + QStringLiteral("/") + QLatin1String(kAppLogName);
-    app_->impl.level = QStringLiteral("DEBUG");  // 过滤交给 logger 级别
+    app_->impl.level = QStringLiteral("DEBUG");
 
     detect_ = std::make_unique<Sink>();
     detect_->impl.basePath = logDir + QStringLiteral("/") + QLatin1String(kDetectLogName);
@@ -141,10 +138,6 @@ void Logger::setup(const QString& logDir, const QString& level, bool console,
     else
         console_.reset();
 
-    // ⚠️ 三个分类文件**启动即建**（对应 Python 版的 delay=False）。
-    //    惰性建的话，在出现过第一次检测失败之前 detect.log / error.log
-    //    根本不存在 —— 排障的人打开日志目录只看到 app.log，会误以为
-    //    「没报错 = 文件丢了」。宁可留两个空文件。
     currentDate_ = QDate::currentDate();
     for (Sink* sink : {app_.get(), detect_.get(), error_.get()}) openSink(sink);
 }
@@ -154,8 +147,6 @@ void Logger::writeTo(Sink& sink, const QString& level, const QString& loggerName
     SinkImpl& impl = sink.impl;
     const QString stamp = QDateTime::currentDateTime().toString(QLatin1String(kDateFormat));
 
-    // detect.log 的级别位固定写成 DETECT：进入这个文件的只可能是检测摘要，
-    // 解析时按 INFO 处理。
     const QString tag = (sink.impl.basePath.endsWith(QLatin1String(kDetectLogName)))
                             ? QString::fromLatin1(kDetectTag)
                             : level.toUpper();
@@ -173,15 +164,12 @@ void Logger::writeTo(Sink& sink, const QString& level, const QString& loggerName
         openSink(&sink);
     } else {
         rotateIfNeeded(sink);
-        // ⚠️ 跨天轮转会把文件关掉改名；不在这里补开，紧随其后的这条
-        //    记录会写进一个已关闭的句柄（静默丢失）。
         if (!impl.open) openSink(&sink);
     }
 
     impl.stream << line << Qt::endl;
     impl.stream.flush();
     ++impl.entries;
-    // 超出上限就从头裁掉，只留最新 kLogMaxEntries 条。
     if (impl.entries > kLogMaxEntries) trimToMaxEntries(sink);
 }
 
@@ -202,7 +190,6 @@ void Logger::trimToMaxEntries(Sink& sink) {
     }
     while (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
 
-    // 记录起点：每条记录从它的记录头开始（续行跟着走）。
     QVector<int> starts;
     for (int i = 0; i < lines.size(); ++i) {
         if (isRecordHead(lines.at(i))) starts.append(i);
@@ -210,7 +197,6 @@ void Logger::trimToMaxEntries(Sink& sink) {
     int keepFrom = 0;
     if (starts.size() > kLogMaxEntries) keepFrom = starts.at(starts.size() - kLogMaxEntries);
 
-    // 重写文件：只保留 keepFrom 起的部分（含末条记录的续行）。
     QFile out(impl.basePath);
     if (out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
         QTextStream stream(&out);
@@ -219,7 +205,6 @@ void Logger::trimToMaxEntries(Sink& sink) {
         out.close();
     }
 
-    // 重新以追加方式打开（openSink 会顺带把 records 数重新数准）。
     impl.entries = 0;
     openSink(&sink);
 }
@@ -232,8 +217,6 @@ void Logger::openSink(Sink* sink) {
     impl.stream.setDevice(&impl.file);
     impl.date = QDate::currentDate();
     impl.open = true;
-    // 磁盘上可能已有存量（追加打开还没轮转过）—— 数出来当起始计数，
-    // 否则「重启后继续写」永远不会触发裁剪。
     impl.entries = countEntriesInFile(impl.basePath);
 }
 
@@ -248,14 +231,11 @@ void Logger::rotateIfNeeded(Sink& sink) {
     impl.file.close();
     impl.open = false;
 
-    // 轮转后当前文件改名成 <base>.<日期>（日期是**最后写入**的那天，
-    // 与 Python 版 TimedRotatingFileHandler 的 suffix 口径一致）。
     const QString archived = impl.basePath + QLatin1Char('.') +
                              impl.date.toString(QLatin1String(kRotateSuffix));
     QFile::remove(archived);
     QFile::rename(impl.basePath, archived);
 
-    // 保留 backupDays_ 天，更早的删掉。
     QDir dir(QFileInfo(impl.basePath).absolutePath());
     const QString prefix = QFileInfo(impl.basePath).fileName() + QLatin1Char('.');
     QDate cutoff = today.addDays(-backupDays_ + 1);
@@ -274,8 +254,6 @@ void Logger::app(const QString& level, const QString& loggerName, const QString&
     QMutexLocker locker(&g_mutex);
     if (levelValue(level) < levelValue(level_)) return;
     if (app_) writeTo(*app_, level, loggerName, message);
-    // 本项目的 ERROR 也要进 error.log —— 与 Python 版「不设 propagate=False」
-    // 的行为一致。
     if (error_ && levelValue(level) >= levelValue(QStringLiteral("ERROR")))
         writeTo(*error_, level, loggerName, message);
 }
@@ -287,7 +265,6 @@ void Logger::detect(const QString& message) {
 
 void Logger::error(const QString& loggerName, const QString& message) {
     QMutexLocker locker(&g_mutex);
-    // 错误摘要同时进 app.log 与 error.log。
     if (app_) writeTo(*app_, QStringLiteral("ERROR"), loggerName, message);
     if (error_) writeTo(*error_, QStringLiteral("ERROR"), loggerName, message);
 }
@@ -388,9 +365,6 @@ QMap<QString, int> classCounts(const QStringList& classNames) {
     return counts;
 }
 
-// ---------------------------------------------------------------------------
-// 读取与维护（供 UI 用）
-// ---------------------------------------------------------------------------
 
 QVector<LogFileInfo> listLogFiles(const QString& logDir) {
     QVector<LogFileInfo> items;
@@ -400,8 +374,6 @@ QVector<LogFileInfo> listLogFiles(const QString& logDir) {
     const QFileInfoList files =
         dir.entryInfoList({QStringLiteral("*.log*")}, QDir::Files, QDir::Name);
     for (const QFileInfo& info : files) {
-        // 类别按**去掉后缀的主名**判定，这样 app.log 与 app.log.2026-09-29
-        // 都能归到 app 类别下。
         const QString stem = info.fileName().section(QLatin1Char('.'), 0, 0);
         QString category;
         for (const Category& item : logCategories()) {
@@ -416,11 +388,7 @@ QVector<LogFileInfo> listLogFiles(const QString& logDir) {
         LogFileInfo entry;
         entry.path = info.absoluteFilePath();
         entry.category = category;
-        // 名字里出现第二个 '.' 就是轮转备份（app.log.2026-09-29）。
         entry.archived = info.fileName().count(QLatin1Char('.')) > 1;
-        // ⚠️ Windows：文件仍被 Logger 的写句柄打开时，按路径查到的目录项大小
-        //    可能是过期的（明明写进去了，QFileInfo 却报 0 字节）。打开一个读
-        //    句柄再问 QFile::size()，拿的是文件句柄的真实长度 —— 跨平台都准。
         qint64 size = info.size();
         if (size == 0) {
             QFile probe(entry.path);
@@ -435,7 +403,6 @@ QVector<LogFileInfo> listLogFiles(const QString& logDir) {
         items.append(entry);
     }
 
-    // 当前文件排最前，之后是轮转出来的按文件名倒序（= 日期倒序）。
     std::sort(items.begin(), items.end(), [](const LogFileInfo& a, const LogFileInfo& b) {
         if (a.archived != b.archived) return !a.archived;
         return QFileInfo(a.path).fileName() > QFileInfo(b.path).fileName();
@@ -467,8 +434,6 @@ QVector<LogEntry> readEntries(const QStringList& paths, int limit, const QString
         const QStringList lines = stream.readAll().split(QLatin1Char('\n'));
         file.close();
 
-        // traceback 是续行（不带时间戳头）。倒序遍历时它们出现在所属记录
-        // **之前**，所以先攒成 orphans，遇到下一条记录头再贴回去。
         QStringList orphans;
         int found = 0;
         const int budget = limit - collected.size();
@@ -485,14 +450,11 @@ QVector<LogEntry> readEntries(const QStringList& paths, int limit, const QString
             const QString tag = match.captured(2);
             const QString rest = match.captured(3);
 
-            // 这行是记录头：它上面攒的续行都属于它。筛掉的记录其续行
-            // 也要一起丢掉，不能错贴到更早的一条上。
             QStringList extra = orphans;
             orphans.clear();
 
             const bool isDetect = (tag == QLatin1String(kDetectTag));
             const QString level = isDetect ? QStringLiteral("INFO") : tag;
-            // 只认五种已知级别（DETECT 除外），其余标签当续行处理。
             static const QSet<QString> knownLevels = {
                 QStringLiteral("DEBUG"), QStringLiteral("INFO"), QStringLiteral("WARNING"),
                 QStringLiteral("ERROR"), QStringLiteral("CRITICAL")};
@@ -544,11 +506,10 @@ QStringList readTail(const QString& path, int lines) {
 }
 
 int clearLogs(const QString& logDir) {
-    Logger::instance().flushAll();  // 先落盘，否则清完又被 flush 回来
+    Logger::instance().flushAll();
     int cleared = 0;
     for (const LogFileInfo& info : listLogFiles(logDir)) {
         QFile file(info.path);
-        // 截断而不是删除：见 logging.h 的说明。
         if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             file.close();
             ++cleared;
@@ -568,7 +529,6 @@ void installCrashHandlers() {
             } catch (const std::exception& e) {
                 message = e.what();
             } catch (...) {
-                // 非 std::exception 类型，保留默认文案。
             }
         }
         const int written =
@@ -579,4 +539,4 @@ void installCrashHandlers() {
     });
 }
 
-}  // namespace weld
+}

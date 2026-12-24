@@ -14,6 +14,7 @@
 #include <QUrl>
 
 namespace weld {
+// 计算文件的 SHA-256（小写十六进制），读失败时置 ok 为 false
 QString sha256OfFile(const QString& path, bool* ok) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { if(ok)*ok=false; return {}; }
@@ -45,7 +46,6 @@ InstallResult installModel(const QString& source, const AppPaths& paths, Databas
         if(!ok) throw InferError(QStringLiteral("无法读取模型：%1").arg(source));
         if(!expectedSha256.isEmpty() && expectedSha256.compare(result.sha256,Qt::CaseInsensitive)!=0)
             throw InferError(QStringLiteral("模型 SHA-256 不匹配"));
-        // Validate the graph before changing files or persisted active-model state.
         if (result.locator) { WeldLocator validated(source); }
         else { OnnxDetector validated(source); }
         if(!QDir().mkpath(paths.modelsDir)) throw InferError(QStringLiteral("无法创建模型目录"));
@@ -81,4 +81,4 @@ InstallResult installModel(const QString& source, const AppPaths& paths, Databas
     } catch(const std::exception& error) { result.message=QString::fromUtf8(error.what()); }
     return result;
 }
-} // namespace weld
+}

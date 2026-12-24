@@ -31,8 +31,6 @@ QVector<QRect> aaClipTiles(QSize size, bool tiled);
 QImage normalizeAaClipImage(const QImage& image);
 PreprocessResult preprocessAaClip(const QImage& image);
 
-// Remap unpadded float heatmaps to native tile pixels, then average all overlapping
-// windows before thresholding. Low image-score windows also contribute coverage.
 class AaClipHeatmapFusion {
 public:
     explicit AaClipHeatmapFusion(QSize imageSize);
@@ -52,4 +50,4 @@ QVector<Detection> aaClipRegions(double score, const QVector<float>& heatmap,
     const PreprocessResult& batch, const AaClipConfig& config, double threshold,
     const QHash<QString,int>& classIdMap);
 
-} // namespace weld
+}

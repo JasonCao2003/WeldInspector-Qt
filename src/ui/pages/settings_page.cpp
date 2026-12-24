@@ -49,6 +49,9 @@
 #include "db/database.h"
 #include "db/repository.h"
 #include "dr/ui/Theme.h"
+#include "ui/defect_names.h"
+#include "ui/input_dialog.h"
+#include "ui/message_box.h"
 #include "ui/shortcut_manager.h"
 #include "ui/main_window.h"
 #include "ui/table_utils.h"
@@ -58,6 +61,7 @@ namespace {
 
 constexpr const char* kLogger = "weldinspector.ui.settings";
 
+// 把字节数格式化成 B/KB/MB/GB 的可读文本
 QString formatBytes(qint64 bytes) {
     if (bytes < 1024) return QStringLiteral("%1 B").arg(bytes);
     if (bytes < 1024 * 1024) return QStringLiteral("%1 KB").arg(double(bytes) / 1024.0, 0, 'f', 1);
@@ -66,7 +70,7 @@ QString formatBytes(qint64 bytes) {
     return QStringLiteral("%1 GB").arg(double(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 
-/// 目录占用（递归）。
+// 目录占用（递归）
 qint64 directorySize(const QString& path) {
     qint64 total = 0;
     QDirIterator it(path, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
@@ -74,7 +78,7 @@ qint64 directorySize(const QString& path) {
     return total;
 }
 
-}  // namespace
+}
 
 SettingsPage::SettingsPage(MainWindow* mainWindow)
     : QWidget(mainWindow), mw_(mainWindow) {
@@ -89,7 +93,6 @@ void SettingsPage::buildUi() {
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
 
-    // 顶部：子模块切换按钮行（点击切换，不再把各组纵向铺开）。
     auto* navBar = new QWidget(this);
     auto* navLayout = new QHBoxLayout(navBar);
     navLayout->setContentsMargins(12, 10, 12, 6);
@@ -99,14 +102,9 @@ void SettingsPage::buildUi() {
     stack_ = new QStackedWidget(this);
     outer->addWidget(stack_, 1);
 
-    /// 建一个子模块：顶部加一个互斥按钮，内容放进「可滚动的子页面」。
-    ///
-    /// ⚠️ 内容用 QScrollArea 包住 —— 「快捷键」「评定配置与判据」这类页面
-    ///    在小屏上会超出高度，纵向铺开时可以整页滚，切页之后必须各自能滚。
     const auto addPage = [this, navBar, navLayout](const QString& title, QWidget* content) {
         auto* button = new QPushButton(title, navBar);
         button->setCheckable(true);
-        // 同一父控件下的可勾选按钮互斥，效果等同单选按钮组。
         button->setAutoExclusive(true);
         navLayout->addWidget(button);
 
@@ -126,7 +124,6 @@ void SettingsPage::buildUi() {
         return button;
     };
 
-    /// 把多个分组塞进同一个子模块（纵向排开）。用于把原先把七组拆成四组。
     const auto combine = [this](std::initializer_list<QWidget*> boxes) {
         auto* container = new QWidget(this);
         auto* layout = new QVBoxLayout(container);
@@ -136,7 +133,6 @@ void SettingsPage::buildUi() {
         return container;
     };
 
-    // ---- 运行参数 ----
     auto* runtimeBox = new QGroupBox(QStringLiteral("运行参数"), this);
     auto* runtimeForm = new QFormLayout(runtimeBox);
     editOperator_ = new QLineEdit(runtimeBox);
@@ -169,12 +165,10 @@ void SettingsPage::buildUi() {
     connect(saveButton, &QPushButton::clicked, this, &SettingsPage::onSaveRuntime);
     runtimeForm->addRow(QString(), saveButton);
 
-    // ---- 界面 ----
     auto* interfaceBox = new QGroupBox(QStringLiteral("界面"), this);
     auto* interfaceForm = new QFormLayout(interfaceBox);
     interfaceForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-    // 界面主题：深色 / 浅色（画布始终纯黑，便于读片）。
     comboTheme_ = new QComboBox(interfaceBox);
     comboTheme_->addItem(QStringLiteral("深色（黑底）"), true);
     comboTheme_->addItem(QStringLiteral("浅色（白底）"), false);
@@ -184,7 +178,6 @@ void SettingsPage::buildUi() {
     connect(comboTheme_, &QComboBox::currentIndexChanged, this,
             &SettingsPage::onThemeChanged);
 
-    // 复核界面的滚轮缩放步长。
     spinZoomStep_ = new QSpinBox(interfaceBox);
     spinZoomStep_->setRange(5, 100);
     spinZoomStep_->setSingleStep(5);
@@ -195,7 +188,6 @@ void SettingsPage::buildUi() {
     interfaceForm->addRow(QStringLiteral("缩放步长"), spinZoomStep_);
     connect(spinZoomStep_, &QSpinBox::valueChanged, this, &SettingsPage::onZoomStepChanged);
 
-    // ---- 模型管理 ----
     auto* modelBox = new QGroupBox(QStringLiteral("模型管理"), this);
     auto* modelLayout = new QVBoxLayout(modelBox);
     tableModels_ = new QTableWidget(0, 5, modelBox);
@@ -209,7 +201,7 @@ void SettingsPage::buildUi() {
     modelLayout->addWidget(tableModels_);
 
     auto* modelButtons = new QHBoxLayout();
-    auto* importButton = new QPushButton(QStringLiteral("导入 ONNX"), modelBox);
+    auto* importButton = new QPushButton(QStringLiteral("导入模型"), modelBox);
     auto* reloadButton = new QPushButton(QStringLiteral("重新加载"), modelBox);
     auto* activateButton = new QPushButton(QStringLiteral("设为当前"), modelBox);
     auto* deleteButton = new QPushButton(QStringLiteral("删除"), modelBox);
@@ -224,7 +216,6 @@ void SettingsPage::buildUi() {
     modelButtons->addStretch(1);
     modelLayout->addLayout(modelButtons);
 
-    // ---- 缺陷类别 ----
     auto* classBox = new QGroupBox(QStringLiteral("缺陷类别"), this);
     auto* classLayout = new QVBoxLayout(classBox);
     tableDefectClasses_ = new QTableWidget(0, 4, classBox);
@@ -239,7 +230,6 @@ void SettingsPage::buildUi() {
     connect(classButton, &QPushButton::clicked, this, &SettingsPage::onEditDefectClass);
     classLayout->addWidget(classButton);
 
-    // ---- 评定配置与判据 ----
     auto* ruleBox = new QGroupBox(QStringLiteral("评定配置与判据"), this);
     auto* ruleLayout = new QVBoxLayout(ruleBox);
     auto* settingRow = new QHBoxLayout();
@@ -273,7 +263,6 @@ void SettingsPage::buildUi() {
     ruleButtons->addStretch(1);
     ruleLayout->addLayout(ruleButtons);
 
-    // ---- 快捷键 ----
     auto* shortcutBox = new QGroupBox(QStringLiteral("快捷键"), this);
     auto* shortcutLayout = new QVBoxLayout(shortcutBox);
     auto* shortcutHint = new QLabel(
@@ -286,8 +275,6 @@ void SettingsPage::buildUi() {
 
     tableShortcuts_ = new QTableWidget(0, 2, shortcutBox);
     tableShortcuts_->setHorizontalHeaderLabels({QStringLiteral("功能"), QStringLiteral("快捷键")});
-    // ⚠️ 两列都设成 Interactive（可拖动）。真正的宽度由
-    //    fitColumnsToContent() 按「内容 + 填满」自适应分配（见 reloadShortcuts）。
     tableShortcuts_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     tableShortcuts_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     tableShortcuts_->verticalHeader()->setVisible(false);
@@ -305,7 +292,6 @@ void SettingsPage::buildUi() {
     shortcutButtons->addStretch(1);
     shortcutLayout->addLayout(shortcutButtons);
 
-    // ---- 数据 ----
     auto* dataBox = new QGroupBox(QStringLiteral("数据"), this);
     auto* dataLayout = new QVBoxLayout(dataBox);
     labelStats_ = new QLabel(dataBox);
@@ -324,23 +310,15 @@ void SettingsPage::buildUi() {
     dataButtons->addStretch(1);
     dataLayout->addLayout(dataButtons);
 
-    // ---- 组装成四个子模块 ----
-    // 顺序：参数、标准、数据、界面。
-    //   参数  = 运行参数 + 模型管理
-    //   标准  = 缺陷类别 + 评定判据
-    //   数据  = 数据统计 / 目录
-    //   界面  = 界面主题 / 缩放 + 快捷键
     QPushButton* firstButton =
         addPage(QStringLiteral("参数"), combine({runtimeBox, modelBox}));
     addPage(QStringLiteral("标准"), combine({classBox, ruleBox}));
     addPage(QStringLiteral("数据"), dataBox);
     addPage(QStringLiteral("界面"), combine({interfaceBox, shortcutBox}));
 
-    // 默认停在第一页。
     if (firstButton != nullptr) firstButton->setChecked(true);
     stack_->setCurrentIndex(0);
 
-    // 四张表列宽自适应：viewport 尺寸/可见性变化时重跑「内容为主 + 填满剩余」。
     autoFitTables_ = {tableModels_, tableDefectClasses_, tableRules_, tableShortcuts_};
     for (QTableWidget* table : autoFitTables_) {
         if (table == nullptr) continue;
@@ -360,10 +338,6 @@ void SettingsPage::reload() {
 }
 
 bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
-    // 表格尺寸 / 可见性变化时重跑自适应列宽。
-    // ⚠️ 只在 Resize / Show 上做：列分隔线拖动改的是 section 宽度、不是
-    //    widget 尺寸，不会触发 resize —— 用户手动拖的结果因此不会被立刻冲掉
-    //    （下一次窗口尺寸变化或 reload 时才按内容重排）。
     if (event->type() == QEvent::Resize || event->type() == QEvent::Show) {
         for (QTableWidget* table : autoFitTables_) {
             if (table != nullptr && table->viewport() == watched) {
@@ -375,7 +349,6 @@ bool SettingsPage::eventFilter(QObject* watched, QEvent* event) {
     return QWidget::eventFilter(watched, event);
 }
 
-// ---- 运行参数 ----------------------------------------------------------
 
 void SettingsPage::reloadRuntime() {
     editOperator_->setText(db_->getSetting(QString::fromLatin1(kKeyOperator)).toString());
@@ -392,7 +365,6 @@ void SettingsPage::reloadRuntime() {
     const int typeIndex = comboImageType_->findText(imageType);
     if (typeIndex >= 0) comboImageType_->setCurrentIndex(typeIndex);
 
-    // 标准 / 评定配置下拉
     const QString wantedStandard = db_->getSetting(QString::fromLatin1(kKeyStandardNo)).toString();
     comboStandard_->clear();
     comboStandard_->addItem(QStringLiteral("（不指定）"), QString());
@@ -433,7 +405,6 @@ void SettingsPage::reloadInterface() {
 
 void SettingsPage::onZoomStepChanged(int percent) {
     UiSettings::setZoomStepPercent(percent);
-    // 实时套到人工复核的画布上（不用重启）。
     emit zoomStepChanged(percent);
 }
 
@@ -446,10 +417,7 @@ void SettingsPage::onThemeChanged() {
     if (QApplication* app = qobject_cast<QApplication*>(QCoreApplication::instance())) {
         dr::Theme::apply(*app, dark);
     }
-    // ⚠️ 图标颜色是构建期烘进 QPixmap 的，必须重画，否则深色线条图标
-    //    落在浅底上会糊成一片。
     if (mw_ != nullptr) mw_->refreshToolbarIcons();
-    // 快捷键表里有直接用 Theme 颜色画的冲突高亮，重新渲染一遍。
     reloadShortcuts();
 
     Logger::instance().app(QStringLiteral("INFO"), QLatin1String(kLogger),
@@ -475,7 +443,6 @@ void SettingsPage::onSaveRuntime() {
     QMessageBox::information(this, QStringLiteral("已保存"), QStringLiteral("运行参数已保存。"));
 }
 
-// ---- 模型管理 ----------------------------------------------------------
 
 void SettingsPage::reloadModels() {
     const QVector<QVariantMap> models = repo_->listModels();
@@ -581,8 +548,8 @@ void SettingsPage::onDeleteModel() {
         QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一个模型。"));
         return;
     }
-    if (QMessageBox::question(this, QStringLiteral("确认删除"),
-                              QStringLiteral("从注册表删除该模型？磁盘上的 .onnx 不会被删除。")) !=
+    if (confirmYesNo(this, QStringLiteral("确认删除"),
+                     QStringLiteral("从注册表删除该模型？磁盘上的 .onnx 不会被删除。")) !=
         QMessageBox::StandardButton::Yes)
         return;
 
@@ -598,17 +565,16 @@ void SettingsPage::onDeleteModel() {
     reloadModels();
 }
 
-// ---- 缺陷类别 ----------------------------------------------------------
 
 void SettingsPage::reloadDefectClasses() {
-    const QVector<QVariantMap> classes = repo_->listDefectClasses(/*onlyEnabled=*/false);
+    const QVector<QVariantMap> classes = repo_->listDefectClasses( false);
     tableDefectClasses_->setRowCount(classes.size());
     for (int row = 0; row < classes.size(); ++row) {
         const QVariantMap& entry = classes.at(row);
-        // name 是**不可改**的：它必须与模型 class_names 逐字一致，
-        // 推理结果就是靠名字反查 class_id 的。
-        auto* nameItem = new QTableWidgetItem(entry.value(QStringLiteral("name")).toString());
+        const QString name = entry.value(QStringLiteral("name")).toString();
+        auto* nameItem = new QTableWidgetItem(defectDisplayName(name));
         nameItem->setFlags(nameItem->flags() & ~Qt::ItemFlag::ItemIsEditable);
+        if (defectDisplayName(name) != name) nameItem->setToolTip(name);
         tableDefectClasses_->setItem(row, 0, nameItem);
         tableDefectClasses_->setItem(
             row, 1, new QTableWidgetItem(entry.value(QStringLiteral("code")).toString()));
@@ -634,32 +600,31 @@ void SettingsPage::onEditDefectClass() {
     if (row >= classes.size()) return;
     const QVariantMap entry = classes.at(row);
 
-    // name 不可改：它必须与模型逐字一致，改了就反查不到 class_id。
     bool ok = false;
-    const QString code = QInputDialog::getText(
+    const QString code = inputText(
         this, QStringLiteral("编辑缺陷类别"),
-        QStringLiteral("名称：%1\n编码：").arg(entry.value(QStringLiteral("name")).toString()),
+        QStringLiteral("名称：%1\n编码：")
+            .arg(defectDisplayName(entry.value(QStringLiteral("name")).toString())),
         QLineEdit::Normal, entry.value(QStringLiteral("code")).toString(), &ok);
     if (!ok || code.isEmpty()) return;
 
     const QStringList shapes = {QString::fromLatin1(kShapePoint),
                                 QString::fromLatin1(kShapeLine),
                                 QString::fromLatin1(kShapeArea)};
-    // getItem 的「当前项」是**索引**，不是文本。
     const QString currentShape = entry.value(QStringLiteral("shape_type")).toString();
     const int currentShapeIndex = qMax(0, shapes.indexOf(currentShape));
-    const QString shape = QInputDialog::getItem(
+    const QString shape = inputItem(
         this, QStringLiteral("形状"),
         QStringLiteral("选择形状类型（决定用长度还是面积作主要度量）"), shapes,
-        currentShapeIndex, /*editable=*/false, &ok);
+        currentShapeIndex,  false, &ok);
     if (!ok) return;
 
-    const int severity = QInputDialog::getInt(this, QStringLiteral("缺省严重度"),
-                                              QStringLiteral("缺省严重度（1 最严重，0 表示不定级）"),
-                                              entry.value(QStringLiteral("severity_default")).isValid()
-                                                  ? entry.value(QStringLiteral("severity_default")).toInt()
-                                                  : 0,
-                                              0, 4);
+    const int severity = inputInt(this, QStringLiteral("缺省严重度"),
+                                  QStringLiteral("缺省严重度（1 最严重，0 表示不定级）"),
+                                  entry.value(QStringLiteral("severity_default")).isValid()
+                                      ? entry.value(QStringLiteral("severity_default")).toInt()
+                                      : 0,
+                                  0, 4);
     if (severity == 0) {
         QMessageBox::information(
             this, QStringLiteral("未改动"),
@@ -680,7 +645,6 @@ void SettingsPage::onEditDefectClass() {
     reloadDefectClasses();
 }
 
-// ---- 评定配置与判据 --------------------------------------------------
 
 void SettingsPage::reloadEvaluationSettings() {
     const qint64 previous = comboEvaluationSetting_->currentData().toLongLong();
@@ -700,20 +664,17 @@ void SettingsPage::reloadEvaluationSettings() {
 
 void SettingsPage::reloadRules() {
     const qint64 settingsId = comboEvaluationSetting_->currentData().toLongLong();
-    // listRules() 返回数据库行（QVariantMap），不是强类型的 Rule ——
-    // 强类型只给 judgeImage 用。界面这里按列名取值即可。
     const QVector<QVariantMap> rules = settingsId > 0 ? repo_->listRules(settingsId)
                                                        : QVector<QVariantMap>();
 
     QHash<qint64, QString> classNames;
     for (const QVariantMap& entry : repo_->listDefectClasses(false))
         classNames.insert(entry.value(QStringLiteral("class_id")).toLongLong(),
-                          entry.value(QStringLiteral("name")).toString());
+                          defectDisplayName(entry.value(QStringLiteral("name")).toString()));
 
     tableRules_->setRowCount(rules.size());
     for (int row = 0; row < rules.size(); ++row) {
         const QVariantMap& rule = rules.at(row);
-        // class_id 为空 ⇒ 该判据适用于全部类别（不是「类别 0」）。
         const QVariant classId = rule.value(QStringLiteral("class_id"));
         const QString classLabel =
             classId.isValid() && !classId.isNull()
@@ -742,16 +703,16 @@ void SettingsPage::reloadRules() {
 
 void SettingsPage::onAddEvaluationSetting() {
     bool ok = false;
-    const QString level = QInputDialog::getItem(
+    const QString level = inputItem(
         this, QStringLiteral("新增评定配置"), QStringLiteral("评定级别"),
         {QStringLiteral("Ⅰ级"), QStringLiteral("Ⅱ级"), QStringLiteral("Ⅲ级")},
-        /*current=*/0, /*editable=*/false, &ok);
+         0,  false, &ok);
     if (!ok) return;
 
-    const QString exposure = QInputDialog::getItem(
+    const QString exposure = inputItem(
         this, QStringLiteral("新增评定配置"), QStringLiteral("透照方式"),
         {QStringLiteral("单壁单影"), QStringLiteral("双壁单影"), QStringLiteral("双壁双影")},
-        /*current=*/0, /*editable=*/false, &ok);
+         0,  false, &ok);
     if (!ok) return;
 
     try {
@@ -773,9 +734,9 @@ void SettingsPage::onAddEvaluationSetting() {
 void SettingsPage::onDeleteEvaluationSetting() {
     const qint64 settingsId = comboEvaluationSetting_->currentData().toLongLong();
     if (settingsId <= 0) return;
-    if (QMessageBox::question(this, QStringLiteral("确认删除"),
-                              QStringLiteral("删除该评定配置？它名下的判据会一并删除"
-                                             "（schema 里有 ON DELETE CASCADE）。")) !=
+    if (confirmYesNo(this, QStringLiteral("确认删除"),
+                     QStringLiteral("删除该评定配置？它名下的判据会一并删除"
+                                    "（schema 里有 ON DELETE CASCADE）。")) !=
         QMessageBox::StandardButton::Yes)
         return;
     try {
@@ -795,24 +756,24 @@ void SettingsPage::onAddRule() {
         return;
     }
     bool ok = false;
-    const QString metric = QInputDialog::getItem(
+    const QString metric = inputItem(
         this, QStringLiteral("新增判据"), QStringLiteral("指标"), allMetrics(),
-        /*current=*/allMetrics().indexOf(QString::fromLatin1(kMetricLength)),
-        /*editable=*/false, &ok);
+         allMetrics().indexOf(QString::fromLatin1(kMetricLength)),
+         false, &ok);
     if (!ok || metric.isEmpty()) return;
 
-    const QString op = QInputDialog::getItem(
+    const QString op = inputItem(
         this, QStringLiteral("新增判据"), QStringLiteral("比较符"),
         {QStringLiteral(">"), QStringLiteral(">="), QStringLiteral("<"), QStringLiteral("<=")},
-        /*current=*/0, /*editable=*/false, &ok);
+         0,  false, &ok);
     if (!ok) return;
 
     const double threshold =
-        QInputDialog::getDouble(this, QStringLiteral("新增判据"), QStringLiteral("阈值"),
-                                0.0, 0.0, 1e9, 3, &ok);
+        inputDouble(this, QStringLiteral("新增判据"), QStringLiteral("阈值"),
+                    0.0, 0.0, 1e9, 3, &ok);
     if (!ok) return;
 
-    const int severity = QInputDialog::getInt(
+    const int severity = inputInt(
         this, QStringLiteral("新增判据"),
         QStringLiteral("命中后的严重度（1 最严重，0 表示未定级）"), 4, 0, 4, 1, &ok);
     if (!ok) return;
@@ -840,8 +801,6 @@ void SettingsPage::onAddRule() {
 
 void SettingsPage::onDeleteRule() {
     const int row = tableRules_->currentRow();
-    // ⚠️ Repository::listRules() 返回 QVector<QVariantMap>（数据库行），
-    //    不是 QVector<Rule> —— 强类型版本只给 judgeImage 用。
     const qint64 currentSettings = comboEvaluationSetting_->currentData().toLongLong();
     const QVector<QVariantMap> rules = currentSettings > 0
                                            ? repo_->listRules(currentSettings)
@@ -859,26 +818,14 @@ void SettingsPage::onDeleteRule() {
     reloadRules();
 }
 
-// ---- 数据 -------------------------------------------------------------
 
 void SettingsPage::reloadShortcuts() {
     if (tableShortcuts_ == nullptr || mw_ == nullptr || mw_->shortcuts() == nullptr) return;
-    // ⚠️ 重建表格会改单元格，必须挡住信号 —— 否则「程序性改动 → 触发信号
-    //    → 又改单元格」成环。重入闸与信号闸两道都留着。
-    //
-    //    历史：这套表格曾经用「改单元格文本」当编辑入口，而
-    //    refreshShortcutConflicts() 又会改单元格**样式** —— 样式改动同样发
-    //    cellChanged，于是 改样式 → 槽 → 改样式 → … 无限递归到栈溢出，
-    //    点一下「设置」就闪退。现在编辑走 QKeySequenceEdit 的
-    //    keySequenceChanged，渲染只管渲染，两条路不再互相触发。
     if (updatingShortcuts_) return;
     const QSignalBlocker blocker(tableShortcuts_);
 
     ShortcutManager* manager = mw_->shortcuts();
 
-    // ⚠️ 必须先清空**控件**再清行。setRowCount(0) 不会删除 setCellWidget
-    //    装进去的控件 —— 它们会作为表格的子控件一直留着，反复切换页面时
-    //    越积越多，而且旧控件上还挂着指向已失效行的 lambda。
     for (int row = 0; row < tableShortcuts_->rowCount(); ++row) {
         if (QWidget* widget = tableShortcuts_->cellWidget(row, 1)) {
             tableShortcuts_->removeCellWidget(row, 1);
@@ -899,12 +846,6 @@ void SettingsPage::reloadShortcuts() {
         tableShortcuts_->setItem(row, 0, nameItem);
 
         if (manager->isCustomizable(id)) {
-            // ⚠️ 用 QKeySequenceEdit 而**不是**「把快捷键当文本填进单元格」。
-            //    后者要求用户自己拼 "Ctrl+Alt+Shift+F9" 这种字符串 ——
-            //    拼错一个词就静默失效；而且它把「改单元格文本」当成编辑
-            //    信号，程序性改动（改颜色、改提示）会触发同一条路径，
-            //    一不小心就成环 —— 这个坑踩过一次，点「设置」直接闪退。
-            //    QKeySequenceEdit 让用户**直接按键**，也把编辑和渲染分开。
             auto* editor = new QKeySequenceEdit(manager->current(id), tableShortcuts_);
             editor->setClearButtonEnabled(true);
             connect(editor, &QKeySequenceEdit::keySequenceChanged, this,
@@ -913,14 +854,12 @@ void SettingsPage::reloadShortcuts() {
                         if (mw_ == nullptr || mw_->shortcuts() == nullptr) return;
                         mw_->shortcuts()->setSequence(id, sequence);
                         mw_->shortcuts()->save();
-                        // 冲突提示要跟着刷新；本函数全程挡信号，不会回环。
                         refreshShortcutConflicts();
                     });
             tableShortcuts_->setCellWidget(row, 1, editor);
             continue;
         }
 
-        // 保留键：只读文本，不给录制控件。
         auto* locked = new QTableWidgetItem(
             QStringLiteral("%1（保留，不可更改）")
                 .arg(manager->current(id).toString(QKeySequence::NativeText)));
@@ -931,17 +870,15 @@ void SettingsPage::reloadShortcuts() {
     }
 
     refreshShortcutConflicts();
-    // 行内容变了（控件宽度也随之变）→ 重新按内容 + 填满分配列宽。
     fitColumnsToContent(tableShortcuts_, 60);
 }
 
 void SettingsPage::onResetShortcuts() {
     if (mw_ == nullptr || mw_->shortcuts() == nullptr) return;
-    const auto answer = QMessageBox::question(
-        this, QStringLiteral("恢复默认快捷键"),
-        QStringLiteral("将把全部快捷键恢复为出厂设置。\n确定继续？"),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (answer != QMessageBox::Yes) return;
+    if (confirmYesNo(this, QStringLiteral("恢复默认快捷键"),
+                     QStringLiteral("将把全部快捷键恢复为出厂设置。\n确定继续？"),
+                     QMessageBox::No) != QMessageBox::Yes)
+        return;
 
     mw_->shortcuts()->resetToDefaults();
     mw_->shortcuts()->save();
@@ -953,9 +890,6 @@ int SettingsPage::refreshShortcutConflicts() {
         mw_->shortcuts() == nullptr) {
         return 0;
     }
-    // ⚠️ 本函数只做**程序性**的样式改写，不是用户编辑。必须挡信号 ——
-    //    曾经因为不挡而「改样式 → 触发自己的槽 → 又改样式」无限递归，
-    //    栈溢出，点一下「设置」就闪退。
     const QSignalBlocker blocker(tableShortcuts_);
 
     ShortcutManager* manager = mw_->shortcuts();
@@ -988,9 +922,6 @@ int SettingsPage::refreshShortcutConflicts() {
         labelShortcutStatus_->setText(QStringLiteral("没有冲突。"));
         labelShortcutStatus_->setStyleSheet(QString());
     } else {
-        // ⚠️ 按**冲突组**去重，不是按 id。A 与 B 相撞时两边都会出现在
-        //    conflicts 里，按 id 去重会把同一组报两遍
-        //    （「A 与 B」+「B 与 A」），用户以为有两处冲突。
         QSet<QString> reportedGroups;
         QStringList lines;
         for (auto it = conflicts.constBegin(); it != conflicts.constEnd(); ++it) {
@@ -1069,7 +1000,6 @@ void SettingsPage::onChangeDataDir() {
         return;
     }
 
-    // 目标必须为空 —— 搬迁是「移动」语义，不覆盖已有内容。
     const QDir targetDir(target);
     if (!targetDir.exists() && !QDir().mkpath(target)) {
         QMessageBox::warning(this, QStringLiteral("目录不可用"),
@@ -1086,7 +1016,7 @@ void SettingsPage::onChangeDataDir() {
         return;
     }
 
-    if (QMessageBox::question(
+    if (confirmYesNo(
             this, QStringLiteral("更改数据目录"),
             QStringLiteral("将把现有数据从\n%1\n移动到\n%2\n\n"
                            "移动后需要**重启程序**。数据库中的记录不受影响。\n\n"
@@ -1095,7 +1025,6 @@ void SettingsPage::onChangeDataDir() {
         return;
     }
 
-    // ⚠️ 先把 WAL 落盘：否则「只搬 .db、不搬 -wal」会丢最近的写入。
     if (db_ != nullptr) db_->execute(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE);"));
 
     const QString error = AppPaths::moveDataDirectory(current, target);
@@ -1111,12 +1040,10 @@ void SettingsPage::onChangeDataDir() {
         this, QStringLiteral("更改数据目录"),
         QStringLiteral("数据已移动到：\n%1\n\n请重启程序，新的数据目录才会生效。")
             .arg(target));
-    // ⚠️ 本进程的 paths 仍指向旧目录（内容已搬空），别在这里重新统计 ——
-    //    那会显示「旧目录 + 0 占用」，反而误导。直接说明待重启生效。
     if (labelStats_ != nullptr) {
         labelStats_->setText(QStringLiteral("数据目录已更改为：%1\n（重启程序后生效）")
                                  .arg(target));
     }
 }
 
-}  // namespace weld
+}

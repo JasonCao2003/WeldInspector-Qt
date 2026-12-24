@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 namespace weld {
@@ -30,13 +31,18 @@ ExportOptionsDialog::ExportOptionsDialog(bool burnOverlays, bool burnText, QWidg
     checkBurnText_->setChecked(burnText);
     root->addWidget(checkBurnText_);
 
-    // ⚠️ 不烧框时文字无从谈起 —— 直接禁用，避免「勾了文字却没框」的歧义。
     checkBurnText_->setEnabled(checkBurnOverlays_->isChecked());
     connect(checkBurnOverlays_, &QCheckBox::toggled, checkBurnText_,
             &QCheckBox::setEnabled);
 
     auto* buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
+        ok->setText(QStringLiteral("确认"));
+    }
+    if (QPushButton* cancel = buttons->button(QDialogButtonBox::Cancel)) {
+        cancel->setText(QStringLiteral("取消"));
+    }
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
@@ -47,7 +53,6 @@ bool ExportOptionsDialog::burnOverlays() const {
 }
 
 bool ExportOptionsDialog::burnText() const {
-    // 没烧框就没有文字，无论复选框状态。
     return burnOverlays() && checkBurnText_ != nullptr && checkBurnText_->isChecked();
 }
 
@@ -60,4 +65,4 @@ bool ExportOptionsDialog::ask(QWidget* parent, bool* burnOverlays, bool* burnTex
     return true;
 }
 
-}  // namespace weld
+}

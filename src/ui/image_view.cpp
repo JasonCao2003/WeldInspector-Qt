@@ -16,20 +16,15 @@ namespace {
 
 constexpr double kMinScale = 0.02;
 constexpr double kMaxScale = 32.0;
-/// fit_to_window 四周留的白边（像素）。
 constexpr int kFitMargin = 12;
-/// _clamp_offset 允许图拖出视口的量：至少留一角可见。
 constexpr double kPanMargin = 40.0;
 
 double clampScale(double value) { return std::max(kMinScale, std::min(value, kMaxScale)); }
 
-}  // namespace
+}
 
 QImage qImageToRgb888(const QImage& source) {
     if (source.isNull()) return {};
-    // convertToFormat 在格式相同时返回共享数据的浅拷贝，不额外拷像素；
-    // 只有需要真正转换时才走深拷贝。detached() 兜住「浅拷贝 + 共享」，
-    // 保证本控件不持有调用方的 buffer。
     QImage out = source.convertToFormat(QImage::Format_RGB888);
     if (out.constBits() == source.constBits()) out = out.copy();
     else out.detach();
@@ -40,11 +35,9 @@ ImageView::ImageView(QWidget* parent) : QWidget(parent) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(320, 240);
-    // 深色背景要透过 paintEvent 的 fillRect 之外的区域（子控件、拖拽高亮）
     setAutoFillBackground(true);
 }
 
-// -- 内容 ------------------------------------------------------------------
 
 void ImageView::setImage(const QImage& image) {
     if (image.isNull()) {
@@ -94,7 +87,6 @@ void ImageView::setFitOnLoad(bool value) { m_fitOnLoad = value; }
 
 QSize ImageView::imageSize() const { return QSize(m_imageW, m_imageH); }
 
-// -- 视图变换 --------------------------------------------------------------
 
 void ImageView::fitToWindow() {
     if (m_imageW == 0) return;
@@ -111,7 +103,6 @@ void ImageView::zoomTo(double scale, const QPointF& anchor) {
     const double old = m_scale;
     m_scale = clampScale(scale);
     if (m_scale != old) {
-        // 让 anchor 下的图像点保持不动
         const QPointF imgPoint((anchorPoint.x() - m_offset.x()) / old,
                                (anchorPoint.y() - m_offset.y()) / old);
         m_offset = QPointF(anchorPoint.x() - imgPoint.x() * m_scale,
@@ -165,7 +156,6 @@ int ImageView::hitTest(const QPointF& point) const {
     return -1;
 }
 
-// -- 事件 ------------------------------------------------------------------
 
 void ImageView::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
@@ -200,7 +190,7 @@ void ImageView::mousePressEvent(QMouseEvent* event) {
             update();
         }
     } else if (event->button() == Qt::MiddleButton) {
-        m_hasDragStart = true;  // 中键拖动平移
+        m_hasDragStart = true;
         m_dragStart = point;
     }
     event->accept();
@@ -230,8 +220,6 @@ void ImageView::mouseReleaseEvent(QMouseEvent* event) {
         m_hasDragStart = false;
         const QPointF topLeft = toImageCoords(rect.topLeft());
         const QPointF bottomRight = toImageCoords(rect.bottomRight());
-        // 先 clamp 到图内再排序：拖出边界时 rect 已经 normalized 过，
-        // 但 clamp 会把越界的边拉回来，排序保证 x1<=x2。
         const double cx1 = std::max(0.0, std::min(topLeft.x(), double(m_imageW)));
         const double cx2 = std::max(0.0, std::min(bottomRight.x(), double(m_imageW)));
         const double cy1 = std::max(0.0, std::min(topLeft.y(), double(m_imageH)));
@@ -240,7 +228,6 @@ void ImageView::mouseReleaseEvent(QMouseEvent* event) {
         const double x2 = std::max(cx1, cx2);
         const double y1 = std::min(cy1, cy2);
         const double y2 = std::max(cy1, cy2);
-        // 小于 2px 当误触，丢掉。
         if (x2 - x1 >= 2.0 && y2 - y1 >= 2.0) {
             emit boxDrawn(x1, y1, x2, y2);
         }
@@ -261,7 +248,6 @@ void ImageView::mouseDoubleClickEvent(QMouseEvent* event) {
     event->accept();
 }
 
-// -- 绘制 ------------------------------------------------------------------
 
 void ImageView::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
@@ -280,8 +266,6 @@ void ImageView::paintEvent(QPaintEvent* event) {
     painter.drawPixmap(target, m_pixmap, QRectF(m_pixmap.rect()));
 
     painter.setRenderHint(QPainter::Antialiasing, true);
-    // 先画选中的，保证它的标签在最上层、不会被别人的标签盖住。
-    // std::stable_sort 保持其余项的原顺序（与 Python 的 sorted(key=...) 一致）。
     QVector<int> order(m_overlays.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [this](int a, int b) {
@@ -318,22 +302,17 @@ void ImageView::paintOverlay(QPainter& painter, const Overlay& overlay, bool sel
     }
     painter.drawRect(rect);
 
-    // 标签要克制：一屏可能叠了几十个高度重叠的框（模型 detections_per_image
-    // 默认 100），全画就成了一片糊。规则：选中的永远画；未选中的只有当
-    // 框在屏幕上够大（放得下标签）且不与已画标签重叠时才画。
     if (!selected && !labelFits(rect)) return;
     if (overlay.label.isEmpty()) return;
     QString text = overlay.label;
     const QFontMetrics metrics = painter.fontMetrics();
     int textW = metrics.horizontalAdvance(text) + 8;
     const int textH = metrics.height() + 2;
-    // 框太窄放不下全名就只留第一段（"0.92 crack" → "0.92"）
     if (rect.width() < textW && !selected) {
         const qsizetype sp = text.indexOf(QLatin1Char(' '));
         if (sp > 0) text = text.left(sp);
         textW = metrics.horizontalAdvance(text) + 8;
     }
-    // 标签放在框上方；顶到图像上边缘就放框内
     double boxY = rect.top() - textH;
     if (boxY < 0.0) boxY = rect.top();
     const QRectF labelRect(rect.left(), boxY, textW, textH);
@@ -344,7 +323,6 @@ void ImageView::paintOverlay(QPainter& painter, const Overlay& overlay, bool sel
 }
 
 bool ImageView::labelFits(const QRectF& rect) const {
-    // 框太小放不下标签时不画
     if (rect.width() < 18.0 || rect.height() < 10.0) return false;
     const QRectF probe(rect.left(), rect.top() - 18.0, 60.0, 16.0);
     for (const QRectF& painted : m_paintedLabels) {
@@ -355,9 +333,6 @@ bool ImageView::labelFits(const QRectF& rect) const {
 
 void ImageView::paintScaleBar(QPainter& painter) {
     if (m_imageW == 0) return;
-    // 选一个整数长度，目标约 120px。
-    // magnitude 取 10 的幂（用 log10 而不是 f"{raw:e}" 拼字符串反解指数），
-    // 再按 1/2/5/10 找第一个不小于 raw 的「好看数」。
     const double targetPx = 120.0;
     const double raw = targetPx / m_scale;
     const int exponent = raw >= 1.0 ? int(std::floor(std::log10(raw))) : 0;
@@ -373,8 +348,6 @@ void ImageView::paintScaleBar(QPainter& painter) {
     }
 
     const double barW = length * m_scale;
-    // 太短的条说明 scale 已经放大到「一根 20px 的条代表几千像素」，没参考价值；
-    // 太长会盖住画面。都直接不画。
     if (barW < 20.0 || barW > width() * 0.8) return;
     const int x1 = width() - int(barW) - 18;
     const int y1 = height() - 22;
@@ -386,4 +359,4 @@ void ImageView::paintScaleBar(QPainter& painter) {
     painter.drawText(x1, y1 - 6, QStringLiteral("%1 px").arg(int(length)));
 }
 
-}  // namespace weld
+}

@@ -9,7 +9,6 @@
 namespace weld {
 namespace {
 
-/// 行业标准种子（取自服务端 init.sql 里最常引用的几条）。
 struct StandardSeed {
     const char* no;
     const char* name;
@@ -45,7 +44,6 @@ struct RuleSeed {
     bool overLimit;
 };
 
-/// 判据种子：I 级 = 短缺陷 10mm / 面积 60mm² 均判 4 级。
 constexpr RuleSeed kSeedRules1[] = {
     {"length", ">", 10.0, 4, true},
     {"area", ">", 60.0, 4, true},
@@ -63,7 +61,7 @@ qint64 countRows(Database& db, const QString& table) {
     return db.scalar(QStringLiteral("SELECT COUNT(*) FROM %1").arg(table)).toLongLong();
 }
 
-}  // namespace
+}
 
 void seedIfEmpty(Database& db, Repository* repo) {
     seedSettings(db);
@@ -111,7 +109,6 @@ void seedSettings(Database& db) {
 void seedRules(Database& db, Repository* repo) {
     if (countRows(db, QStringLiteral("evaluation_rule")) > 0) return;
 
-    // 按 evaluation_level 找到刚插入的 settings_id。
     QHash<QString, qint64> byLevel;
     for (const QVariantMap& row :
          db.query(QStringLiteral("SELECT id, evaluation_level FROM evaluation_settings "
@@ -164,4 +161,4 @@ void seedAppSettings(Database& db) {
         db.setSetting(it.key(), it.value());
 }
 
-}  // namespace weld
+}

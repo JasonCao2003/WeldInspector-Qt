@@ -59,7 +59,6 @@ private slots:
         QCOMPARE(count,0);
     }
     void multipleWeldsAndInverseMapping() {
-        // 80x40 -> 32x16, with eight padding rows above and below.
         const float boxes[] = {8,8,24, 16,16,16, 8,8,8, 4,4,4,
                                .9f,.8f,.7f, 0,0,1.5707963f};
         const auto regions=decodeWelds(boxes,3,{80,40},32,.25,.7);
@@ -158,7 +157,7 @@ private slots:
         auto meta=metadata(); meta["pixel_threshold"] = .7;
         auto config = AaClipConfig::fromJson(meta);
         QVector<float> heat(336*336,0.f);
-        heat[0] = 1.f; // Padding must never become a defect.
+        heat[0] = 1.f;
         for(int y=126;y<168;++y) for(int x=84;x<126;++x) heat[y*336+x]=.9f;
         auto rows=aaClipRegions(.8,heat,batch,config,-1,{});
         QCOMPARE(rows.size(),1);
@@ -179,7 +178,6 @@ private slots:
         QImage image(5,3,QImage::Format_RGB888);
         for(int y=0;y<3;++y)for(int x=0;x<5;++x)
             image.setPixelColor(x,y,QColor((x*67+y*39)%256,(x*67+y*39+29)%256,(x*67+y*39+58)%256));
-        // Pillow 11: both downsampling and upsampling, including edge clipping.
         const QVector<int> expected={20,48,86,140,175,134,91,131,34,27,57,93,148,170,143,99,117,41,43,77,109,167,156,167,122,79,57,63,100,129,183,148,177,134,48,77,86,120,149,175,164,132,103,60,97,106,136,165,161,183,79,65,83,113,115,143,172,156,191,58,51,91,120};
         const auto scaled=resizeLikePilBicubic(image,3,7);
         for(int y=0;y<7;++y)for(int x=0;x<9;++x)
@@ -241,7 +239,6 @@ private slots:
         QImage tile(4,4,QImage::Format_RGB888);tile.fill(Qt::black);
         auto batch=preprocessAaClip(tile);
         QVector<float> left(336*336,.1f),right(336*336,.1f);
-        // Both windows see the same two original pixels in the overlap.
         for(int y=84;y<168;++y) {
             for(int x=168;x<336;++x)left[y*336+x]=.9f;
             for(int x=0;x<168;++x)right[y*336+x]=.9f;
@@ -272,13 +269,12 @@ private slots:
     void fusionRemovesPaddingAndInterpolatesFloatHeat() {
         QImage image(3,2,QImage::Format_RGB888);image.fill(Qt::black);
         const auto batch=preprocessAaClip(image);
-        QVector<float> heat(336*336,10.f); // Padding must be cropped before interpolation.
+        QVector<float> heat(336*336,10.f);
         for(int y=0;y<batch.imgH;++y)for(int x=0;x<batch.imgW;++x)
             heat[(y+batch.padTop)*336+x+batch.padLeft]=float(x+2*y)/1000.f;
         AaClipHeatmapFusion fusion(image.size());
         fusion.add(QRect(QPoint(0,0),image.size()),batch,heat,.8);
         const auto native=fusion.averaged();
-        // align_corners=false samples x=55.5,167.5,279.5 and y=55.5,167.5.
         const QVector<float> expected{.1665f,.2785f,.3905f,.3905f,.5025f,.6145f};
         for(int i=0;i<native.size();++i)QVERIFY(std::abs(native[i]-expected[i])<1e-6f);
     }
@@ -303,7 +299,7 @@ private slots:
         QCOMPARE(rows.size(),2);QCOMPARE(rows[0].classId,7);
         QCOMPARE(rows[0].x1,3.);QCOMPARE(rows[0].y1,3.);
         QCOMPARE(rows[1].x1,0.);QCOMPARE(rows[1].y1,0.);
-        QCOMPARE(rows[1].area,1.); // Do not silently discard small defects.
+        QCOMPARE(rows[1].area,1.);
         QVERIFY(rows[0].confidence>rows[1].confidence);
     }
 };

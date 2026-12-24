@@ -51,13 +51,8 @@ namespace {
 
 constexpr const char* kLogger = "weldinspector.ui.review";
 
-/// 属性面板宽度。
-// ⚠️ 340 → 380：英文文案普遍比中文长 40%~70%（「保存修改」(4 字)
-//    对应 "Save Changes"）。宽度不变的话按钮文字会被截成
-//    「ve Chang」「» False Po」，一眼看去像界面坏了。
 constexpr int kPropertyPanelWidth = 380;
 
-/// 画布视图状态撤销命令（旋转 / 镜像 / 反相 / 对比度 / 自适应 / 恢复原图）。
 class CanvasViewCommand : public QUndoCommand {
 public:
     CanvasViewCommand(dr::ImageCanvas* canvas, dr::ImageCanvas::ViewState before,
@@ -74,9 +69,8 @@ private:
     dr::ImageCanvas::ViewState after_;
 };
 
-}  // namespace
+}
 
-// -- 生命周期 ----------------------------------------------------------------
 
 ReviewPage::ReviewPage(MainWindow* owner, QWidget* parent)
     : QWidget(parent), mw_(owner) {
@@ -89,12 +83,8 @@ ReviewPage::ReviewPage(MainWindow* owner, QWidget* parent)
     buildUi();
     connectToolBars();
     connectPanels();
-    // ⚠️ 必须在 connectToolBars() **之后**：applyPersistedUiSettings 要访问
-    //    工具栏的「直尺」动作（把它复位），动作还没建好时会是空指针。
     applyPersistedUiSettings();
 
-    // 撤销 / 重做：直接从缺陷面板的 QUndoStack 建动作（Ctrl+Z / Ctrl+Shift+Z，
-    // Ctrl+Y 也认）。不挂工具栏（工具栏固定 13 项），挂在页面上吃快捷键。
     if (defectPanel_ != nullptr && defectPanel_->undoStack() != nullptr) {
         QUndoStack* stack = defectPanel_->undoStack();
         QAction* undoAction = stack->createUndoAction(this, QStringLiteral("撤销"));
@@ -110,22 +100,15 @@ ReviewPage::ReviewPage(MainWindow* owner, QWidget* parent)
 }
 
 ReviewPage::~ReviewPage() {
-    // ⚠️ 必须先等解码线程收工：ReviewImageLoader 析构里会等，但那时
-    //    本页的成员（canvas_ / defectPanel_）已经开始析构了。
     if (loader_) loader_->waitForFinished();
 }
 
-// -- 构建 --------------------------------------------------------------------
 
 void ReviewPage::buildUi() {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // ⚠️ 工具栏必须在**布局最前面**（Prompt §3.1：标题栏 → 工具栏 → 三栏
-    //    → 状态栏）。早先的版本只在 buildToolBars() 里拿到指针就完事，
-    //    从没 addWidget 进布局 —— 工具栏因此**完全不显示**，而单元测试与
-    //    编译全绿，因为对象确实存在。
     for (QToolBar* bar : buildToolBars()) root->addWidget(bar);
 
     canvas_ = new dr::ImageCanvas(this);
@@ -134,33 +117,17 @@ void ReviewPage::buildUi() {
     propertyPanel_->setFixedWidth(kPropertyPanelWidth);
 
     defectPanel_ = new DefectPanel(this);
-    // ⚠️ PropertyPanel 的内置三页签已移除，右栏只剩这一块
-    //    （缺陷列表 + 质量等级）。标题保留，标签条在 PropertyPanel 里隐藏。
     propertyPanel_->insertExternalTab(0, QStringLiteral("缺陷复核"), defectPanel_);
     propertyPanel_->setCurrentTab(0);
 
-    // ⚠️ **只有两栏**：画布（左）+ 属性面板（右）。
-    //
-    //    这里原本还有第三个「复核影像」列表。删掉的理由：人工复核**不是
-    //    选片入口** —— 影像由上游页面带过来（「智能评片」的检测结果、
-    //    「历史任务」的记录），而那两个入口本来就都能点进人工复核。
-    //    页内再放一份列表等于同一个动作有三个入口，而多出来的那一栏
-    //    会一直占着 300px，把画布挤窄（4096px 的片子少看一圈）。
-    // ⚠️ 顺序：**画布在左、属性面板在右**。
-    //    属性的那点信息量（几行读数 + 一列按钮）不需要占着离手最近的
-    //    位置；而画布越宽越好看片子。放在右边之后，读图区直接从
-    //    左边第一栏开始，视线起点与图片左上角对齐。
     auto* splitter = new QSplitter(Qt::Horizontal, this);
     splitter->addWidget(canvas_);
     splitter->addWidget(propertyPanel_);
-    // 画布吃掉剩余空间，属性面板固定宽度。
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 0);
     splitter->setChildrenCollapsible(false);
     root->addWidget(splitter, 1);
 
-    // 直接点导航进来时没有片子 —— 给一句「下一步该去哪」的提示，
-    // 而不是留一块纯黑。画布不知道上游是哪些页面，提示语由这里注入。
     canvas_->setEmptyHint(QStringLiteral("未载入影像\n请从「智能评片」的检测结果，"
                              "或「历史任务」的记录中打开一张影像"));
     canvas_->clearImage();
@@ -168,16 +135,10 @@ void ReviewPage::buildUi() {
 
 QList<QToolBar*> ReviewPage::buildToolBars() {
     const QList<QToolBar*> bars = dr::ToolBarBuilder::build(this, this, &actions_);
-    // ⚠️ 只有一行。裁剪到 13 项后放得下，两行会让画布白白少一行高度。
     if (!bars.isEmpty()) bar_ = bars.at(0);
 
-    // ⚠️ 加进**本页布局**，而不是 QMainWindow::addToolBar()。
-    //    本页是 centralWidget 里的一个普通 widget，不是顶层窗口；
-    //    挂到 QMainWindow 上工具栏会浮在窗口最外层，且不受 splitter
-    //    与导航切换控制 —— 切到「智能评片」页时它还杵在那里。
     for (QToolBar* bar : bars) {
         bar->setVisible(true);
-        // 图标按钮为主（13 项带文字要 900px 以上），文字进 ToolTip。
         bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     }
     return bars;
@@ -191,7 +152,6 @@ void ReviewPage::connectToolBars() {
         if (action != nullptr) connect(action, &QAction::triggered, this, method);
     };
 
-    // -- 第一行：看图 / 调图 / 导出（8 项）--------------------------------
     bind(view.fitInView, &ReviewPage::onFitInView);
     bind(view.reset, &ReviewPage::onResetView);
     bind(view.increaseContrast, &ReviewPage::onIncreaseContrast);
@@ -203,19 +163,13 @@ void ReviewPage::connectToolBars() {
     bind(view.dicomTagInfo, &ReviewPage::onShowTags);
     bind(view.saveAs, &ReviewPage::onExportAs);
 
-    // -- 第二行：画布操作（3 项）------------------------------------------
-    // ⚠️ 直尺用 toggled 而**不是** triggered：它是可勾选的开关，
-    //    连到 triggered 上，用户点一下「隐藏」再点一下「显示」，
-    //    第二次会走 triggered 把它又设成隐藏 —— 永远关不掉。
     if (tool.ruler != nullptr) {
         connect(tool.ruler, &QAction::toggled, this, &ReviewPage::onRulerToggled);
     }
-    // 三个工具走同一个互斥组（拖动 / 框选 / 直尺，一次只一个）。
     if (actions_.toolGroup != nullptr) {
         connect(actions_.toolGroup, &QActionGroup::triggered, this, &ReviewPage::onToolTriggered);
     }
 
-    // 默认「拖动画布」（进入复核页的默认功能）。
     if (tool.pan != nullptr) {
         tool.pan->setChecked(true);
         if (canvas_ != nullptr) {
@@ -226,8 +180,6 @@ void ReviewPage::connectToolBars() {
 }
 
 void ReviewPage::applyPersistedUiSettings() {
-    // ⚠️ 「直尺」现在是**图上测距**的开关，不是持久化偏好 —— 启动默认关闭。
-    //    十字光标仍是偏好（QSettings）。
     if (canvas_ == nullptr) return;
     canvas_->setCrosshairVisible(UiSettings::crosshairVisible());
     canvas_->setWheelZoomStepPercent(UiSettings::zoomStepPercent());
@@ -239,7 +191,6 @@ void ReviewPage::applyPersistedUiSettings() {
 
 void ReviewPage::connectPanels() {
 
-    // 见 eventFilter：监听画布视口的鼠标释放，用于「单击缺陷框 → 复核操作」。
     if (canvas_ != nullptr && canvas_->viewport() != nullptr) {
         canvas_->viewport()->installEventFilter(this);
     }
@@ -251,13 +202,9 @@ void ReviewPage::connectPanels() {
     connect(canvas_, &dr::ImageCanvas::overlayMoved, this, &ReviewPage::onCanvasOverlayMoved);
     connect(canvas_, &dr::ImageCanvas::overlayResized, this,
             &ReviewPage::onCanvasOverlayResized);
-    // ⚠️ 只连还会被触发的信号。测量类（吸管 / 黑度计 / 长度 / 局部 W/L）
-    //    的工具已从工具栏移除但仍留在画布上；不连它们的 handler 会留下
-    //    悬空连接，将来重构时极难查。
     connect(canvas_, &dr::ImageCanvas::overlayDoubleClicked, this,
             &ReviewPage::onCanvasOverlayDoubleClicked);
     connect(canvas_, &dr::ImageCanvas::measurementAdded, this, [this](double pixels) {
-        // 图上标签会显示 mm / px，这里只报一句「落了一条线」。
         emit statusMessage(QStringLiteral("已添加测距线（%1 px）").arg(pixels, 0, 'f', 1));
     });
     connect(canvas_, &dr::ImageCanvas::overlaysTransformed, this,
@@ -265,7 +212,6 @@ void ReviewPage::connectPanels() {
     connect(canvas_, &dr::ImageCanvas::overlayDeleteRequested, this, [this](int index) {
         if (defectPanel_ != nullptr) defectPanel_->deleteDefectAt(index, QStringLiteral("键盘删除"));
     });
-    // Ctrl+Z / Ctrl+Y 从画布转发到撤销栈（画布拿着焦点，比页面 QAction 稳）。
     connect(canvas_, &dr::ImageCanvas::undoRequested, this, [this] {
         if (defectPanel_ != nullptr && defectPanel_->undoStack() != nullptr)
             defectPanel_->undoStack()->undo();
@@ -282,7 +228,6 @@ void ReviewPage::connectPanels() {
 
     connect(defectPanel_, &DefectPanel::selectionChanged, this,
             [this](int index) { canvas_->setSelectedOverlay(index); });
-    // 点缺陷列表的某一行 → 取消工具栏勾选，进入「选择」态。
     connect(defectPanel_, &DefectPanel::listRowClicked, this,
             [this](int) { clearActiveTool(); });
     connect(defectPanel_, &DefectPanel::defectsChanged, this, &ReviewPage::onDefectsChanged);
@@ -293,35 +238,18 @@ void ReviewPage::connectPanels() {
         if (canvas_ != nullptr) canvas_->setOverlayOpacity(percent / 100.0);
     });
 
-    // ⚠️ 右栏只剩「缺陷复核」一块（PropertyPanel 的内置三页签已移除）。
-    //    语言 / 默认间距 / 十字光标不再由这里中转：
-    //      * 语言 → 左侧「设置」页；
-    //      * 十字光标 → QSettings（见 applyPersistedUiSettings）；
-    //      * 直尺 → 图上测距工具（工具栏开关，见 onRulerToggled），不持久化。
 
     if (defectPanel_ != nullptr) {
         defectPanel_->setDataLayer(db_, repo_);
-        // 测距落线 / 清空也进同一个撤销栈（和缺陷改动、视图操作统一 Ctrl+Z/Y）。
         if (canvas_ != nullptr) canvas_->setUndoStack(defectPanel_->undoStack());
     }
 }
 
 void ReviewPage::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    // ⚠️ 这里**不**再刷新任何列表 —— 人工复核已经没有列表了。
-    //    影像由上游页面通过 loadImage() 带进来。
 }
 
 bool ReviewPage::eventFilter(QObject* watched, QEvent* event) {
-    // 「单击图中的缺陷 → 弹出复核操作」。
-    //
-    // ⚠️ 为什么不用 ImageCanvas::overlayClicked：那个信号是在**鼠标按下**
-    //    时发的，而按下之后画布才把自己置成「正在拖动这一条」（movingOverlay）。
-    //    若在信号里直接 exec() 模态对话框，随后的鼠标释放会被对话框吃掉，
-    //    画布永远等不到释放 —— 表现是「关掉对话框后，框跟着光标跑」。
-    //    这里监视视口的**释放**，并用按下/释放的位置差判定是不是一次「点击」
-    //    （拖动框 / 缩放 / 画框都不算）。真正的弹窗再用 singleShot(0) 延后
-    //    一拍：等画布把这次释放处理干净（复位拖动状态）之后再打开。
     if (canvas_ != nullptr && watched == canvas_->viewport()) {
         if (event->type() == QEvent::MouseButtonPress) {
             auto* mouse = static_cast<QMouseEvent*>(event);
@@ -339,7 +267,6 @@ bool ReviewPage::eventFilter(QObject* watched, QEvent* event) {
                 canvasClickPending_ = false;
                 const QPointF delta = mouse->position() - canvasPressViewPos_;
                 const bool isClick = qAbs(delta.x()) <= 4.0 && qAbs(delta.y()) <= 4.0;
-                // ⚠️ 测距模式下点击是在量距离，不能再弹「复核操作」对话框。
                 if (isClick && !canvas_->isMeasureEnabled()) {
                     const int hit =
                         canvas_->hitTestOverlay(canvas_->viewToImage(mouse->position()));
@@ -359,7 +286,6 @@ bool ReviewPage::eventFilter(QObject* watched, QEvent* event) {
                     const int hit =
                         canvas_->hitTestOverlay(canvas_->viewToImage(mouse->position()));
                     const QPoint globalPos = mouse->globalPosition().toPoint();
-                    // ⚠️ 延后一拍：等画布把这轮释放处理完（复位拖动状态）再弹菜单。
                     QTimer::singleShot(0, this, [this, hit, globalPos] {
                         showOverlayContextMenu(hit, globalPos);
                     });
@@ -399,7 +325,6 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
         return;
     }
 
-    // 空白处：全局开关 + 视图 + 撤销/重做。
     QAction* hide = menu.addAction(defectPanel_->overlaysHidden() ? QStringLiteral("显示叠加框")
                                                                   : QStringLiteral("隐藏叠加框"));
     QAction* fitWidth = menu.addAction(QStringLiteral("适应宽度"));
@@ -423,12 +348,10 @@ void ReviewPage::showOverlayContextMenu(int index, const QPoint& globalPos) {
     }
 }
 
-// -- 影像加载 ----------------------------------------------------------------
 
 void ReviewPage::onEntered(bool hasRequestedImage) {
-    // 进入复核页默认工具 = 「拖动画布」（同时只允许一个功能在按）。
     if (actions_.tool.pan != nullptr) {
-        actions_.tool.pan->setChecked(true);  ///< 互斥组会取消另外两个
+        actions_.tool.pan->setChecked(true);
         if (canvas_ != nullptr) {
             canvas_->setMeasureEnabled(false);
             canvas_->setOverlayDrawEnabled(false);
@@ -438,10 +361,6 @@ void ReviewPage::onEntered(bool hasRequestedImage) {
 
     if (hasRequestedImage) return;
 
-    // 直接点导航进来（没有带 imageId）：按约定「什么都不显示」。
-    // 但要把**上一张的上下文清干净** —— 留着的话用户看到的是
-    // 上一张的缺陷框与等级，会以为自己点错了片子；更糟的是随后的
-    // 编辑会写到上一张的头上。
     clearContext();
 }
 
@@ -456,8 +375,8 @@ void ReviewPage::clearContext() {
     emit statusMessage(QStringLiteral("请从「智能评片」或「历史任务」打开一张影像"));
 }
 
+// ❗ 切换影像前处理未确认的复核修改，再按 image_id 加载选中的记录。
 void ReviewPage::loadImage(qint64 imageId) {
-    // ⚠️ 换图前先处理未确认的暂存改动；用户取消则**不换图**。
     if (defectPanel_ != nullptr && !resolvePendingChanges(QStringLiteral("切换影像"))) return;
     loadRecord(imageId);
 }
@@ -491,6 +410,7 @@ bool ReviewPage::resolvePendingChanges(const QString& context) {
     return false;
 }
 
+// ❗ 按 image_id 读取影像和缺陷，解析原图及预览路径，然后异步解码原图并准备画布叠加框。
 void ReviewPage::loadRecord(qint64 imageId) {
     if (repo_ == nullptr || imageId <= 0) return;
 
@@ -502,13 +422,9 @@ void ReviewPage::loadRecord(qint64 imageId) {
 
     imageId_ = imageId;
     record_ = record;
-    // 间距先按设备缺省占位；解码完成后 onRawReady 会用 DICOM 标签（若有）覆盖。
     spacing_ = dr::PixelSpacing::fallbackDefault();
 
-    // ⚠️ 换图**不重置工具**：当前是拖动 / 框选 / 测距 / 选择就沿用。
-    //    进入复核页的默认工具由 connectToolBars / onEntered 设为「拖动画布」。
 
-    // 告知面板原始尺寸：坐标反算（补录漏检、旋转后保存）都要用它。
     defectPanel_->setSourceSize(record.value(QStringLiteral("width")).toInt(),
                                 record.value(QStringLiteral("height")).toInt());
 
@@ -522,15 +438,9 @@ void ReviewPage::loadRecord(qint64 imageId) {
         return;
     }
 
-    // 先用缺陷表把叠加框摆出来（不等解码）—— 复核员立刻能看到「这张图
-    // 上 AI 标了哪些缺陷」，解码在后台并行进行。
     refreshOverlays();
     defectPanel_->setImage(record, repo_->listDefects(imageId_, true));
 
-    // 尺寸信息先行（来自 DB 记录），raw 到了再用真值覆盖。
-    // ⚠️ 原先这里把 W/L 回填到右栏「图片工具」页；该页签已移除，
-    //    W/L 读数走状态栏（见 MainWindow::setupStatusBar 里对
-    //    ImageCanvas::viewStateChanged 的接线）。
 
     loader_->load(imageId, originalPath, previewPath);
     emit statusMessage(QStringLiteral("正在载入 %1 …").arg(record.value(QStringLiteral("file_name")).toString()));
@@ -540,8 +450,6 @@ void ReviewPage::onPlaceholderReady(qint64 imageId, const QPixmap& pixmap) {
     if (imageId != imageId_) return;
     if (pixmap.isNull()) return;
 
-    // ⚠️ 占位图**不覆盖**已解码好的 16bit：切图时旧图的 raw 可能还在，
-    //    用预览盖回去会让用户看到清晰度倒退。
     if (image_.isNull() || awaitingRaw_) {
         bool lossy = true;
         dr::ImageData promoted = dr::ImageData::fromQImage(pixmap.toImage(), &lossy);
@@ -554,6 +462,7 @@ void ReviewPage::onPlaceholderReady(qint64 imageId, const QPixmap& pixmap) {
     }
 }
 
+// ❗ 接收当前影像的原始灰度解码结果，设置画布像素间距并按原图坐标刷新缺陷框。
 void ReviewPage::onRawReady(qint64 imageId, const dr::ImageData& image,
                             const dr::PixelSpacing& spacing, const QVariantMap& tags,
                             int windowWidth, int windowLevel, const QString& failed) {
@@ -561,17 +470,12 @@ void ReviewPage::onRawReady(qint64 imageId, const dr::ImageData& image,
     awaitingRaw_ = false;
 
     if (image.isNull()) {
-        // 解码失败：保留占位图，标红，并明确告知原因。
         emit statusMessage(QStringLiteral("原图解码失败：%1（当前显示的是压缩预览，尺寸不可信）")
                                .arg(failed));
         return;
     }
 
     image_ = image;
-    // 像素间距口径：DICOM 标签 > 设备缺省 0.0313。解码层（RawDecoder）已保证
-    // 「有 (0028,0030) / (0018,1164) 就用它、没有就用设备缺省」，所以这里直接
-    // 用解码结果即可；兜底分支只是防御（例如以后新增的解码来源忘了带间距）。
-    // ⚠️ 不再有人工标定覆盖 —— 间距只认 DICOM 标签或设备缺省。
     spacing_ = spacing.isCalibrated() ? spacing : dr::PixelSpacing::fallbackDefault();
     image_.setSpacing(spacing_);
     image_.setSourcePath(record_.value(QStringLiteral("file_path")).toString());
@@ -579,11 +483,7 @@ void ReviewPage::onRawReady(qint64 imageId, const dr::ImageData& image,
 
     canvas_->setImage(image_);
     canvas_->setSpacing(spacing_);
-    // DICOM 自带窗宽窗位时用它初始化，并作为「恢复原图」的目标；
-    // 没带（windowWidth == 0）就让 setImage 的直方图默认生效。
     if (windowWidth > 0) canvas_->setDefaultWindowLevel(windowWidth, windowLevel);
-    // ⚠️ 必须重刷叠加框：占位图阶段的叠加是按 DB 尺寸摆的，
-    //    raw 尺寸可能不同（预览图与原图分辨率不一致时）。
     refreshOverlays();
 
     emit statusMessage(failed.isEmpty()
@@ -596,7 +496,6 @@ void ReviewPage::onLoadFailed(qint64 imageId, const QString& reason) {
     emit statusMessage(QStringLiteral("影像载入失败：%1").arg(reason));
 }
 
-// -- 叠加框 ------------------------------------------------------------------
 
 void ReviewPage::refreshOverlays() {
     if (defectPanel_ == nullptr) return;
@@ -611,7 +510,7 @@ void ReviewPage::runCanvasUndoable(const QString& text, const std::function<void
     const dr::ImageCanvas::ViewState before = canvas_->captureViewState();
     action();
     const dr::ImageCanvas::ViewState after = canvas_->captureViewState();
-    if (before == after) return;  ///< 无变化不记（例如空图上的「自适应」）
+    if (before == after) return;
     if (defectPanel_ != nullptr && defectPanel_->undoStack() != nullptr) {
         defectPanel_->undoStack()->push(new CanvasViewCommand(canvas_, before, after, text));
     }
@@ -619,15 +518,12 @@ void ReviewPage::runCanvasUndoable(const QString& text, const std::function<void
 
 void ReviewPage::onDefectsChanged() {
     refreshOverlays();
-    // 评定结论变了 → 重新读一遍记录（导出时要用到最新的等级）。
     if (repo_ != nullptr && imageId_ > 0) record_ = repo_->getImage(imageId_);
 }
 
 void ReviewPage::onCanvasOverlayClicked(const QPointF& imagePos, int index) {
     Q_UNUSED(imagePos)
     if (index < 0) return;
-    // 单击的**选中**在这里落下（叠加框高亮 + 出现缩放把手）。
-    // 弹出复核操作由 eventFilter 在鼠标释放后负责 —— 见那里的说明。
     defectPanel_->setSelectedIndex(index, true);
 }
 
@@ -637,9 +533,6 @@ void ReviewPage::onCanvasOverlayDrawn(const QPointF& topLeft, const QPointF& bot
         return;
     }
 
-    // ⚠️ 画布坐标 → 数据层坐标。视图可能已旋转 / 镜像过，而 DB 里存的一直
-    //    是**原始图像坐标**。忘了反算 → 补录的漏检框会落在旋转后的位置上，
-    //    存回 DB 后与像素完全错位，且导出 JSON 时才被发现。
     dr::DefectOverlay drawn;
     drawn.cornerA = topLeft;
     drawn.cornerB = bottomRight;
@@ -655,7 +548,6 @@ void ReviewPage::onCanvasOverlayDrawn(const QPointF& topLeft, const QPointF& bot
     box.yMax = std::max(inDataSpace.cornerA.y(), inDataSpace.cornerB.y());
     if (box.xMax <= box.xMin || box.yMax <= box.yMin) return;
 
-    // 类别候选取自「设置 → 缺陷类别」（defect_class，只列启用中的）。
     QStringList classNames;
     if (repo_ != nullptr) {
         try {
@@ -670,14 +562,10 @@ void ReviewPage::onCanvasOverlayDrawn(const QPointF& topLeft, const QPointF& bot
         }
     }
 
-    // 弹**完整**对话框（和点已有缺陷用的是同一个）：类别 / 等级 / 超标 / 来源。
-    // ⚠️ 类别只让选不让手填：类别名要与 defect_class 逐字一致，落库时才能
-    //    反查到 class_id；手填的名字对不上，之后按类别过滤 / 统计都会漏掉它。
-    //    新类别请到「设置 → 缺陷类别」里维护。
     DefectEditDialog::Initial initial;
     if (!classNames.isEmpty()) initial.className = classNames.first();
-    DefectEditDialog dialog(classNames, initial, /*deleted=*/false, this,
-                            /*creatingNew=*/true);
+    DefectEditDialog dialog(classNames, initial,  false, this,
+                             true);
     if (dialog.exec() != QDialog::Accepted ||
         dialog.action() != DefectEditDialog::Action::kSave) {
         emit statusMessage(QStringLiteral("已取消新增"));
@@ -692,7 +580,6 @@ void ReviewPage::onCanvasOverlayDrawn(const QPointF& topLeft, const QPointF& bot
     const std::optional<bool> overLimit = dialog.overLimit();
     const QString source = dialog.source();
 
-    // ⚠️ 局部变量别叫 box：同文件里还有 weld::DefectBox，会撞名。
     dr::DefectOverlay viewBox;
     viewBox.cornerA = topLeft;
     viewBox.cornerB = bottomRight;
@@ -711,9 +598,6 @@ void ReviewPage::onCanvasOverlayMoved(int index, const QPointF& topLeft,
     dr::DefectOverlay moved;
     moved.cornerA = topLeft;
     moved.cornerB = bottomRight;
-    // 拖回原位 / 写入失败时 moveDefect 返回 false。**必须把画布刷回
-    // 数据库里的位置**：留着用户拖到的位置，画布、表格、数据库三方
-    // 就不一致了，用户会以为改动已经保存。
     if (!defectPanel_->moveDefect(index, moved, QStringLiteral("画布拖拽校正框位置"))) {
         refreshOverlays();
     }
@@ -723,15 +607,10 @@ void ReviewPage::onCanvasOverlayResized(int index, const QPointF& topLeft,
                                         const QPointF& bottomRight) {
     if (!requireImage(QStringLiteral("调整框大小"))) return;
 
-    // 与「移动」走同一条落库路径（都是「写一个框」），但**理由不同** ——
-    // 变更历史里要能看出复核员是在校正定位还是在改框的大小。
-    // 后者往往意味着 AI 只框住了缺陷的一部分。
     dr::DefectOverlay resized;
     resized.cornerA = topLeft;
     resized.cornerB = bottomRight;
     if (!defectPanel_->moveDefect(index, resized, QStringLiteral("画布拖拽调整框大小"))) {
-        // 缩放后可能与原框完全重合（例如只拖了一个像素），那不是失败；
-        // 但仍要把画布刷回库里的值，免得屏幕停在用户拖到的位置。
         refreshOverlays();
     }
 }
@@ -739,17 +618,13 @@ void ReviewPage::onCanvasOverlayResized(int index, const QPointF& topLeft,
 void ReviewPage::onCanvasOverlayDoubleClicked(int index) {
     if (index < 0) return;
     defectPanel_->setSelectedIndex(index, true);
-    // 双击等价于「打开这条的复核操作」。
     defectPanel_->openEditor(index);
 }
 
 void ReviewPage::onCanvasOverlaysTransformed(int quarterTurns, bool flipH, bool flipV) {
-    // 画布已把叠加框映射过了；**数据层仍存原始坐标**，
-    // 所以这里只把变换量同步给 DefectPanel，让它下次算 mm 时反算回去。
     if (defectPanel_ != nullptr) defectPanel_->setViewTransform(quarterTurns, flipH, flipV);
 }
 
-// -- 视图类工具 --------------------------------------------------------------
 
 bool ReviewPage::requireImage(const QString& action) {
     if (canvas_->hasImage()) return true;
@@ -820,7 +695,6 @@ void ReviewPage::onCursorMoved(const QPointF& imagePos, int rawValue) {
     }
 }
 
-// -- 工具类（第 2 行工具栏）---------------------------------------------------
 
 void ReviewPage::onToolTriggered(QAction* action) {
     if (action == nullptr) return;
@@ -833,20 +707,16 @@ void ReviewPage::onToolTriggered(QAction* action) {
         canvas_->setOverlayDrawEnabled(true);
         canvas_->setToolMode(dr::ImageCanvas::ToolMode::kDraw);
     } else if (action == tool.ruler) {
-        // 直尺由 toggled → onRulerToggled 处理；这里只是互斥组触发的回调。
-        // 它被勾上时，互斥组已经把 pan/reviewBox 取消勾选。
         return;
     }
     emit statusMessage(QStringLiteral("当前工具：%1").arg(canvas_->toolModeName()));
 }
 
 void ReviewPage::clearActiveTool() {
-    // 取消三个工具按钮的勾选，画布进入「选择」态（可选中 / 移动 / 缩放已有框，
-    // 但不画新框、不平移、不测距）。缺陷列表里点一条缺陷时调用。
     const dr::ToolBarBuilder::ToolActions& tool = actions_.tool;
     for (QAction* action : {tool.pan, tool.reviewBox, tool.ruler}) {
         if (action == nullptr) continue;
-        const QSignalBlocker blocker(action);  ///< 别触发各自的 toggled 槽
+        const QSignalBlocker blocker(action);
         action->setChecked(false);
     }
     if (canvas_ == nullptr) return;
@@ -856,8 +726,6 @@ void ReviewPage::clearActiveTool() {
 }
 
 void ReviewPage::refreshToolbarIcons() {
-    // 图标颜色是构建期用当前调色板烘进 QPixmap 的；切主题后必须重画，
-    // 否则深色线条图标落在浅底上会糊成一片。
     for (QToolBar* bar : toolBars()) dr::ToolBarBuilder::refreshIcons(bar, this);
 }
 
@@ -866,8 +734,6 @@ void ReviewPage::setZoomStepPercent(int percent) {
 }
 
 void ReviewPage::onRulerToggled(bool checked) {
-    // 「直尺」= 图上测距：点第一个点 → 移动预览 → 点第二个点落线。
-    // 测距线只画在画布上，不落库。
     canvas_->setMeasureEnabled(checked);
     if (checked) {
         emit statusMessage(QStringLiteral("直尺测距：在图上点第一个点，移动鼠标，再点第二个点。"
@@ -876,7 +742,6 @@ void ReviewPage::onRulerToggled(bool checked) {
         emit statusMessage(QStringLiteral("已退出直尺测距"));
     }
 }
-// -- 导出 ---------------------------------------------------------------------
 
 void ReviewPage::onGradeConfirmed() {
     if (repo_ != nullptr && imageId_ > 0) record_ = repo_->getImage(imageId_);
@@ -885,9 +750,6 @@ void ReviewPage::onGradeConfirmed() {
 void ReviewPage::onExportAs() {
     if (!requireImage(QStringLiteral("另存为"))) return;
 
-    // ⚠️ 定量与标注必须建立在**原图**上。占位图阶段（压缩预览 JPEG）
-    //    就导出的话，交出去的是一张有损图，而缺陷坐标是按原图记的 ——
-    //    评审方按框去量会量出别的数。宁可拒绝，也不给一张对不上的图。
     if (image_.isNull() || !canvas_->hasImage()) {
         QMessageBox::warning(this, QStringLiteral("无法导出"),
                              QStringLiteral("原图尚未解码完成（当前只有压缩预览图）。\n"
@@ -901,8 +763,6 @@ void ReviewPage::onExportAs() {
     const QString directory =
         QDir(QFileInfo(repo_->imageAbsPath(record_, false)).absolutePath()).absolutePath();
 
-    // ⚠️ 格式**由用户在过滤器里选的格式直接推断**，不再追问「要不要 16bit」。
-    //    多一个对话框就多一次犹豫；TIFF 的 16bit 由 format 自动决定。
     const QString filter = QStringLiteral("PNG 图片 (*.png);;JPEG 图片 (*.jpg);;BMP 图片 (*.bmp);;"
                               "TIFF 图片 (*.tif *.tiff)");
     const QString chosen = QFileDialog::getSaveFileName(
@@ -918,19 +778,14 @@ void ReviewPage::onExportAs() {
                                  .arg(QFileInfo(chosen).fileName()));
         return;
     }
-    // ⚠️ 只有 TIFF 走 16bit 归档路径。PNG/JPEG/BMP 硬写 16bit 会被
-    //    QImageWriter 静默降成 8bit —— 用户以为存了原图，实际拿到的是
-    //    过了 LUT 的显示图，而黑度已经算不回来了。
     options.bitDepth16 = options.format == dr::io::ExportFormat::kTiff;
     options.burnOverlays = true;
 
-    // 16bit 归档路径走 renderGray16，根本不含叠加框 —— 问了也是白问。
     if (!options.bitDepth16 &&
         !ExportOptionsDialog::ask(this, &options.burnOverlays, &options.burnText)) {
-        return;  ///< 用户取消
+        return;
     }
 
-    // 导出的是**当前工作副本**（含未确认改动）—— 用户看到什么就导什么。
     const int defectCount = defectPanel_->defects().size();
 
     const QImage rendered = options.bitDepth16
@@ -941,23 +796,11 @@ void ReviewPage::onExportAs() {
                                       options.burnOverlays, defectPanel_->selectedIndex(),
                                       options.burnText);
 
-    // ⚠️ 图片与 JSON 一起写，且 JSON 走的是**完整评定文档**（含评片表单 /
-    //    视图状态 / 像素间距），不再是只带 shapes 的 labelme 最小集。
-    //    图片写失败时不写 JSON —— 反过来会产生「有 JSON 没图」。
     ReviewDocument document = buildReviewDocument();
-    // ⚠️`imagePath` 必须是**实际写出的那张图**的文件名（与 chosen 的格式
-    //    一致），不能是库里的原始文件名：把 JSON 交给 labelme 时它按
-    //    imagePath 找底图，指到原始 .tif / .dcm 就「找不到文件」，标注悬空。
     document.imagePath = dr::io::exportImageFileName(chosen, options.format);
-    // `imageBitDepth` 也跟实际写出的位深对齐：只有 TIFF 走 16bit 归档，
-    // PNG / JPEG / BMP 都是 8bit。整份 JSON 里写着 16 而图是 8bit，就是
-    // 「导出格式和 JSON 里的格式不一致」。
     document.bitDepth = options.bitDepth16 ? 16 : 8;
     const dr::io::ExportResult result = dr::io::exportImageAndJson(
         chosen, options, rendered,
-        // ⚠️ 必须写全限定名。成员函数名与自由函数同名（都叫
-        //    buildReviewDocument），不限定的调用会解析到成员上，
-        //    报「参数不匹配」。
         QString::fromUtf8(
             QJsonDocument(::weld::buildReviewDocument(document)).toJson(QJsonDocument::Indented)));
     if (!result.ok) {
@@ -975,35 +818,25 @@ void ReviewPage::onExportAs() {
 ReviewDocument ReviewPage::buildReviewDocument() const {
     ReviewDocument document;
     document.imagePath = record_.value(QStringLiteral("file_name")).toString();
-    // ⚠️ 用 DB 的尺寸（width/height），不是画布当前尺寸 ——
-    //    用户可能翻转 / 缩放过一遍，但标注坐标仍是原始图像坐标。
     document.width = record_.value(QStringLiteral("width")).toInt();
     document.height = record_.value(QStringLiteral("height")).toInt();
-    document.bitDepth = 16;  ///< RawDecoder 出来的一律是 16bit 原始灰度
+    document.bitDepth = 16;
 
-    // -- 像素间距 ----------------------------------------------------------
     document.spacing.x = spacing_.xMillimeters();
     document.spacing.y = spacing_.yMillimeters();
     document.spacing.unit = spacing_.unit().isEmpty() ? QStringLiteral("mm") : spacing_.unit();
     document.spacing.calibrated = spacing_.isCalibrated();
 
-    // -- 评片表单 ----------------------------------------------------------
-    // 来源是「质量等级」框的评片标准 + 评定结论，以及数据库里的备注。
-    document.form = importedForm_;  ///< 先铺载入时带进来的字段，再被库里有的覆盖
+    document.form = importedForm_;
     if (!defectPanel_->standard().isEmpty()) {
         document.form.standard = defectPanel_->standard();
     }
-    // ⚠️ 写进 JSON 的必须是**稳定值**，不是界面上临时拼的文案。否则同一张
-    //    片子换个说法导出，「合格」和「Pass」两份档案没法比对。
     document.form.verdict = defectPanel_->grade();
     document.form.qualityGrade = defectPanel_->grade();
     if (!record_.value(QStringLiteral("remark")).toString().isEmpty()) {
         document.form.remark = record_.value(QStringLiteral("remark")).toString();
     }
 
-    // -- 视图状态 ----------------------------------------------------------
-    // ⚠️ 视图状态必须存。评审结论与「当时看到的窗宽窗位」是绑定的 ——
-    //    只留一堆框，三个月后回看根本不知道当时在什么灰度下判的。
     if (canvas_ != nullptr) {
         document.view.zoom = canvas_->zoom();
         document.view.windowWidth = canvas_->windowWidth();
@@ -1014,11 +847,6 @@ ReviewDocument ReviewPage::buildReviewDocument() const {
         document.view.inverted = canvas_->isInverted();
     }
 
-    // -- 标注 --------------------------------------------------------------
-    // ⚠️ 取的是 **overlay**（数据层坐标），不是数据库行。overlay 已经由
-    //    toOverlays() 做过「视图 → 数据层」的反算，正是要写进 JSON 的那套
-    //    坐标；再从行里取一遍就得再反算一次，两处公式只要有一处不同步，
-    //    导出就会整体错位。
     const QVector<dr::DefectOverlay> overlays = defectPanel_->toOverlays(&spacing_);
     const QVector<QVariantMap> rows = defectPanel_->defects();
     document.shapes.reserve(overlays.size());
@@ -1035,13 +863,9 @@ ReviewDocument ReviewPage::buildReviewDocument() const {
         shape.xMax = rect.right();
         shape.yMax = rect.bottom();
 
-        // overlay 不带 result_id / flags，从对应的库里取。
         if (index < rows.size()) {
             const QVariantMap& row = rows.at(index);
             shape.id = int(defectId(row));
-            // ⚠️ flags 原样保留。AI 路径塞了 confidence / severity_level /
-            //    source / comment，丢一次，人工复核看到的置信度就再也
-            //    回不来了。
             shape.flags = row;
             const std::optional<int> level = optIntField(row, "severity_level");
             if (level.has_value()) shape.quality = QString::number(*level);
@@ -1061,11 +885,6 @@ ReviewDocument ReviewPage::buildReviewDocument() const {
 void ReviewPage::applyReviewViewState(const ReviewViewState& view) {
     if (canvas_ == nullptr || !canvas_->hasImage()) return;
 
-    // ⚠️ 顺序要紧：先做**离散**的几何变换（旋转 / 镜像 / 反相），
-    //    最后才是连续的缩放与窗宽窗位。反过来先设缩放的话，rotateQuarter()
-    //    内部会调 fitToView() 把刚设好的缩放冲掉。
-    //
-    // 旋转：rotateQuarter 接受的是**增量**，而文档里存的是累计值。
     const int current = canvas_->quarterTurns();
     const int delta = ((view.rotation - current) % 4 + 4) % 4;
     if (delta != 0) canvas_->rotateQuarter(delta);
@@ -1077,22 +896,17 @@ void ReviewPage::applyReviewViewState(const ReviewViewState& view) {
     if (view.windowWidth > 0) canvas_->setWindowLevel(view.windowWidth, view.windowLevel);
     if (view.zoom > 0.0) canvas_->setZoom(view.zoom);
 
-    // 几何变换后叠加框要重刷 —— 画布已经按新变换映射过了，
-    // 但表格里的 mm 尺寸与选中态还没跟上。
     defectPanel_->setViewTransform(canvas_->quarterTurns(),
                                    canvas_->isMirroredHorizontally(),
                                    canvas_->isMirroredVertically());
     refreshOverlays();
 }
 
-// -- Tag 查看器 ---------------------------------------------------------------
 
 void ReviewPage::onShowTags() {
     if (!requireImage(QStringLiteral("DICOM Tag 信息"))) return;
 
     dr::TagViewerDialog dialog(this);
-    // ⚠️ 摘要里的「间距」要区分「读到 DICOM Tag」与「设备缺省」——
-    //    来源不同、可信度也不同，混在一起会让人以为 DICOM 里就有。
     QString summary = QStringLiteral("文件：%1\n尺寸：%2 × %3 px　位深：16 bit\n像素间距：%4")
                           .arg(QFileInfo(record_.value(QStringLiteral("file_name"))
                                              .toString())
@@ -1109,4 +923,4 @@ void ReviewPage::onShowTags() {
     connect(&dialog, &dr::TagViewerDialog::statusMessage, this, &ReviewPage::statusMessage);
     dialog.exec();
 }
-}  // namespace weld
+}

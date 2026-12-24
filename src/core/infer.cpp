@@ -9,10 +9,6 @@
 #include <QJsonObject>
 
 #include <onnxruntime_c_api.h>
-// ⚠️ 必须显式包含：1.30 把 OrtSessionOptionsAppendExecutionProvider_CPU
-//    从 onnxruntime_c_api.h 挪到了 cpu_provider_factory.h，而
-//    onnxruntime_cxx_inline.h 里的 AppendExecutionProvider_CPU 会调用它。
-//    不包含的话只在实例化那行才报错，报错信息还指向 ORT 内部，很容易误判。
 #include <cpu_provider_factory.h>
 #include <onnxruntime_cxx_api.h>
 
@@ -24,13 +20,9 @@
 namespace weld {
 namespace {
 
-/// 精度策略：FP32 与 Python 版一致。
 constexpr ONNXTensorElementDataType kTensorType = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
 
-/// Ort::Session 的模型路径参数类型是 ORTCHAR_T：Windows 上是 wchar_t、
-/// POSIX 上是 char。必须按平台给出对应的原生字符串 —— 直接传
-/// `toUtf8().constData()` 在 Linux 上成立（char），在 Windows 上会因
-/// `const char*` 无法转成 `const wchar_t*` 报 C2665，编不过。
+// Ort::Session 的模型路径参数类型是 ORTCHAR_T：Windows 上是 wchar_t、
 std::basic_string<ORTCHAR_T> toOrtPath(const QString& path) {
 #ifdef _WIN32
     return path.toStdWString();
@@ -39,10 +31,9 @@ std::basic_string<ORTCHAR_T> toOrtPath(const QString& path) {
 #endif
 }
 
-}  // namespace
+}
 
 const QStringList& coreDefectColors() {
-    // 与 ui/infer_palette.cpp 的 DEFECT_COLORS 逐字一致（Web 端 src/utils/defect.js）。
     static const QStringList colors = {
         QStringLiteral("#f56c6c"), QStringLiteral("#e6a23c"), QStringLiteral("#67c23a"),
         QStringLiteral("#409eff"), QStringLiteral("#b37feb"), QStringLiteral("#36cfc9"),
@@ -52,7 +43,6 @@ const QStringList& coreDefectColors() {
 
 QString Detection::color() const {
     const QStringList& palette = coreDefectColors();
-    // labelId 是 1-based；越界时用取模把负数也拉回有效区间。
     int index = (labelId - 1) % int(palette.size());
     if (index < 0) index += int(palette.size());
     return palette.at(index);
@@ -64,18 +54,14 @@ QString onnxRuntimeVersion() {
 
 QStringList availableProviders() {
     QStringList names;
-    // C++ 封装（Ort::GetAvailableProviders）返回 vector<string>，
-    // 比裸 C 接口少一次 strlen 遍历。
     for (const std::string& name : Ort::GetAvailableProviders())
         names << QString::fromStdString(name);
     return names;
 }
 
 struct OnnxDetector::Impl {
-    /// ORT 的 Env 必须比所有 Session 活得久 —— 所以由 Impl 持有。
     std::unique_ptr<Ort::Env> env;
     std::unique_ptr<Ort::Session> session;
-    /// 本次实际生效的 EP 名称（日志 / 自检要看「这台机器是不是真在用 GPU」）。
     QStringList providers;
     ModelConfig model;
     int heightRank = -1, widthRank = -1;
@@ -83,15 +69,11 @@ struct OnnxDetector::Impl {
 
 namespace {
 
-/// 选出本次要用的 EP。
-///
-/// ⚠️ 不能返回 `name.toUtf8().constData()` —— 那是临时 QByteArray 的
-///    指针，函数返回后立刻悬垂。
 struct ProviderSet {
-    QStringList names;   ///< 人类可读（日志 / 自检用）
+    QStringList names;
 };
 
-/// 优先 GPU：装了 CUDA 版就用 CUDA，否则退回 CPU。Dml 预留（Windows）。
+// 优先 GPU：装了 CUDA 版就用 CUDA，否则退回 CPU
 ProviderSet buildProviderSet() {
     ProviderSet set;
     const QStringList available = availableProviders();
@@ -102,39 +84,17 @@ ProviderSet buildProviderSet() {
         if (available.contains(name)) set.names.append(name);
     }
     if (set.names.isEmpty()) {
-        // ORT 任何构建都至少有 CPU EP；这里兜底成显式指定，
-        // 免得「可用列表为空」时 session 没有任何 EP。
         set.names.append(QStringLiteral("CPUExecutionProvider"));
     }
     return set;
 }
 
-/// 「追加」CPU 执行提供者 —— 函数体是空的，**故意的**。
-///
-/// ⚠️ ORT 的 C++ 头在版本间不一致：
-///      1.20 的 onnxruntime_cxx_api.h 里 **没有**
-///      SessionOptions::AppendExecutionProvider_CPU，1.29 又把它加回来了。
-///      直接调用会让 1.20 编译失败。
-///
-///   而 CPU 本来就是 ORT 的默认 EP，并且默认作为其它 EP 的兜底
-///   （除非显式设置 session.disable_cpu_ep_fallback=1），
-///   所以「什么都不做」才是各版本都正确的写法。
-///   将来若要恢复显式追加，必须先做特性检测（SFINAE / 版本宏），
-///   不要再无条件调用。
-void appendCpuProvider(Ort::SessionOptions& /*options*/) {}
+// 「追加」CPU 执行提供者 —— 函数体是空的，故意的
+void appendCpuProvider(Ort::SessionOptions&  ) {}
 
-/// 建 session 的公共逻辑，供 createSession 与 OnnxDetector 构造复用。
-///
-/// ⚠️ ORT 1.20+ 起 EP 通过 **SessionOptions::AppendExecutionProvider_***
-///    追加，Session 构造函数不再接受 provider 列表。追加顺序即优先级，
-///    未显式追加的 CPU 由 ORT 自动排在最后兜底（见 appendCpuProvider）。
-///
-/// ⚠️ CUDA / DML 的 append 只在对应的编译变体里存在。用宏保护，
-///    否则 CPU 版链接期才报 undefined symbol（极难查）。
+// 建 session 的公共逻辑，供 createSession 与 OnnxDetector 构造复用
 void configureSession(Ort::SessionOptions& options, const ProviderSet& providers) {
-    // 只留 ERROR —— 与 Python 版 log_severity_level = 3 一致。
     options.SetLogSeverityLevel(3);
-    // 串行执行：单进程顺序推理，并行度低一点更省内存。
     options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
@@ -146,8 +106,6 @@ void configureSession(Ort::SessionOptions& options, const ProviderSet& providers
             OrtCUDAProviderOptions cuda{};
             options.AppendExecutionProvider_CUDA(cuda);
 #else
-            // 没编 CUDA 就退回 CPU。**不要**静默忽略 —— 那样用户会以为
-            // 自己在用 GPU，实际慢 5~10 倍却没有任何提示。
             appendCpuProvider(options);
 #endif
         } else if (name == QLatin1String("DmlExecutionProvider")) {
@@ -163,7 +121,7 @@ void configureSession(Ort::SessionOptions& options, const ProviderSet& providers
     }
 }
 
-}  // namespace
+}
 
 QStringList createSession(const QString& onnxPath, int intraOpThreads) {
     if (!QFileInfo::exists(onnxPath)) {
@@ -176,7 +134,6 @@ QStringList createSession(const QString& onnxPath, int intraOpThreads) {
     configureSession(options, providers);
     if (intraOpThreads > 0) options.SetIntraOpNumThreads(intraOpThreads);
 
-    // 只为验证能否加载；真正的 session 在 OnnxDetector 里建。
     Ort::Session session(env, toOrtPath(onnxPath).c_str(), options);
     return providers.names;
 }
@@ -231,7 +188,6 @@ OnnxDetector::OnnxDetector(const QString& onnxPath)
     if (session.GetInputCount()!=1 || session.GetOutputCount()!=2 ||
         std::string(session.GetInputNameAllocated(0,allocator).get())!="images")
         throw InferError(QStringLiteral("只支持 AA-CLIP 模型（images → anomaly_score / anomaly_map）"));
-    // Keep TypeInfo alive while using its unowned TensorTypeAndShapeInfo view.
     auto inputType=session.GetInputTypeInfo(0);
     const auto inputInfo=inputType.GetTensorTypeAndShapeInfo();
     if(inputInfo.GetElementType()!=kTensorType || inputInfo.GetShape()!=std::vector<int64_t>{1,3,336,336})
@@ -266,6 +222,7 @@ struct OnnxDetector::WindowPrediction {
     double inferenceMs=0.;
 };
 
+// ❗ 图像推理入口，目标检测按模型所需格式预处理，AA-CLIP 按配置分块和融合热图，统一返回输入影像坐标。
 QVector<Detection> OnnxDetector::detect(const QImage& image, double threshold,
                                       const QHash<QString,int>& classIds) const {
     if (!impl_->model.clip) return detect(DetectorPreprocess().process(image), threshold, classIds);
@@ -279,7 +236,6 @@ QVector<Detection> OnnxDetector::detect(const QImage& image, double threshold,
         const auto prediction=predictWindow(batch);
         inferenceMs+=prediction.inferenceMs;
         if(fusion) {
-            // Every window contributes, including those below the image threshold.
             fusion->add(tile,batch,prediction.heatmap,prediction.score);
         } else {
             auto rows=aaClipRegions(prediction.score,prediction.heatmap,batch,*impl_->model.clip,threshold,classIds);
@@ -295,6 +251,7 @@ QVector<Detection> OnnxDetector::detect(const QImage& image, double threshold,
     return results;
 }
 
+// ❗ 接收预处理结果和预设或调用方阈值，分派到目标检测或 AA-CLIP 单窗口推理。
 QVector<Detection> OnnxDetector::detect(const PreprocessResult& batch, double threshold,
                                       const QHash<QString,int>& classIds) const {
     if (!impl_->model.clip) return detectFaster(batch, threshold<0 ? imageThreshold() : threshold, classIds);
@@ -304,6 +261,7 @@ QVector<Detection> OnnxDetector::detect(const PreprocessResult& batch, double th
     return rows;
 }
 
+// ❗ 运行单个 AA-CLIP 窗口的 ONNX 推理，校验并返回异常分数、热图和耗时。
 OnnxDetector::WindowPrediction OnnxDetector::predictWindow(const PreprocessResult& batch) const {
     if(!batch.aaClip || batch.canvasH!=336 || batch.canvasW!=336 ||
        batch.images.size()!=3*336*336*int(sizeof(float)))
@@ -324,6 +282,7 @@ OnnxDetector::WindowPrediction OnnxDetector::predictWindow(const PreprocessResul
     return {values[0].GetTensorData<float>()[0],QVector<float>(heat,heat+336*336),elapsed};
 }
 
+// ❗ 运行目标检测模型的 ONNX 会话，将模型输出解码为类别、置信度和原图框坐标。
 QVector<Detection> OnnxDetector::detectFaster(const PreprocessResult& batch, double confThreshold,
                                        const QHash<QString, int>& classIdMap) const {
     if (!impl_ || !impl_->session) {
@@ -332,10 +291,8 @@ QVector<Detection> OnnxDetector::detectFaster(const PreprocessResult& batch, dou
     Ort::Session& session = *impl_->session;
     if (batch.aaClip || batch.imgH<=0 || batch.imgW<=0 || batch.images.size()!=batch.tensorBytes)
         throw InferError(QStringLiteral("无效的 Faster R-CNN 输入"));
-    // 1.30 的 CreateTensor 重载要显式 MemoryInfo；输入一律在 CPU 内存里。
     Ort::MemoryInfo memoryInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
 
-    // --- 组装输入 ---
     std::vector<Ort::Value> inputs;
     std::vector<const char*> inputNames;
 
@@ -369,7 +326,6 @@ QVector<Detection> OnnxDetector::detectFaster(const PreprocessResult& batch, dou
                              .arg(int(outputs.size())));
     }
 
-    // session.Run 按 get_outputs() 顺序返回，所以靠下标配名字。
     const float* boxes = outputs[0].GetTensorData<float>();
     const int64_t* labels = outputs[1].GetTensorData<int64_t>();
     const float* scores = outputs[2].GetTensorData<float>();
@@ -392,14 +348,12 @@ QVector<Detection> OnnxDetector::detectFaster(const PreprocessResult& batch, dou
         if (!std::isfinite(score) || score < confThreshold) continue;
 
         const int labelId = int(labels[i]);
-        // ONNX 的 label 是 1-based；越界（理论上不该发生）时兜底成 class_N 风格。
         QString name;
         if (labelId >= 1 && labelId <= int(classNames_.size()))
             name = classNames_.at(labelId - 1);
         else
             name = QStringLiteral("class_%1").arg(labelId - 1);
 
-        // 坐标从 (img_h,img_w) 换算回原图，再裁到图内，保证 area 与画框自洽。
         double x1 = std::clamp(double(boxes[i * 4 + 0]) * scaleX, 0.0, double(batch.origWidth));
         double y1 = std::clamp(double(boxes[i * 4 + 1]) * scaleY, 0.0, double(batch.origHeight));
         double x2 = std::clamp(double(boxes[i * 4 + 2]) * scaleX, 0.0, double(batch.origWidth));
@@ -429,4 +383,4 @@ QVector<Detection> OnnxDetector::detectFaster(const PreprocessResult& batch, dou
     return detections;
 }
 
-}  // namespace weld
+}

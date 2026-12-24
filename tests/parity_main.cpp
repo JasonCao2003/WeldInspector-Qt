@@ -1,28 +1,3 @@
-// 数值对拍工具 —— PRD §7.4 第 3 条，P0 阶段的关键里程碑。
-//
-// 为什么需要它
-// ------------
-// 跨语言重构不可能位级一致。真正要回答的问题是：「换个语言，检测结果还准不准？」
-// 靠肉眼比对几张图不算数，必须能自动判定：
-//
-//   1. **预处理张量** —— C++ 输出的 [1,3,H,W] 与 Python 参考的 max abs diff。
-//      缩放算法的半像素对齐、权重、舍入方式，任何一处不同都会在这里暴露。
-//   2. **检测框** —— 同一 session、同一 img_h/img_w，坐标差应 ≤ 1 像素、
-//      置信度差 ≤ 1e-3。
-//
-// 用法
-// ----
-//   # 1) Python 侧导出黄金样本
-//   python scripts/dump_golden.py data/images/a.dcm -o gold/a
-//
-//   # 2) C++ 侧比对
-//   weld_parity --gold gold/a
-//   weld_parity --gold gold/a --tolerance 0.008   # 张量容差（默认 2/255）
-//
-// 退出码：0 = 全部在容差内；1 = 超差；2 = 样本格式不对 / 读不出来。
-//
-// ⚠️ 黄金样本由 Python 侧生成，本工具**只读不生成** —— 否则两边共用同一套
-//    误差就失去了对拍意义。
 #include <QByteArray>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -48,11 +23,8 @@ using namespace weld;
 
 namespace {
 
-/// 张量容差：默认 2/255，容忍最后一位的舍入差异。
 constexpr double kDefaultTensorTolerance = 2.0 / 255.0;
-/// 检测框坐标容差（像素）。
 constexpr double kBoxTolerancePx = 1.0;
-/// 置信度容差。
 constexpr double kScoreTolerance = 1e-3;
 
 QTextStream& out() {
@@ -65,11 +37,10 @@ QTextStream& err() {
     return stream;
 }
 
-/// 一份黄金样本。
 struct Golden {
     QString imagePath;
-    QString tensorPath;    ///< images.f32（[1,3,H,W] float32，小端）
-    QString metaPath;      ///< meta.json
+    QString tensorPath;
+    QString metaPath;
     int canvasH = 0;
     int canvasW = 0;
     int imgH = 0;
@@ -77,7 +48,7 @@ struct Golden {
     QJsonObject meta;
 };
 
-/// 读一个 .f32 原始张量。
+// 读一个 .f32 原始张量
 QByteArray readRawF32(const QString& path, qint64 expectedBytes) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return {};
@@ -91,7 +62,7 @@ QByteArray readRawF32(const QString& path, qint64 expectedBytes) {
     return file.readAll();
 }
 
-/// 比对两份同形张量，返回 max abs diff。
+// 比对两份同形张量，返回 max abs diff
 double maxAbsDiff(const QByteArray& a, const QByteArray& b) {
     if (a.size() != b.size() || a.isEmpty()) return std::numeric_limits<double>::infinity();
     const auto* pa = reinterpret_cast<const float*>(a.constData());
@@ -102,7 +73,6 @@ double maxAbsDiff(const QByteArray& a, const QByteArray& b) {
     return worst;
 }
 
-/// 从 meta.json 里读检测框（Python 侧导出的 ground truth）。
 struct RefBox {
     QString className;
     double confidence = 0.0;
@@ -127,7 +97,7 @@ QVector<RefBox> refBoxes(const QJsonObject& meta) {
     return boxes;
 }
 
-/// 一次配对的坐标偏差（各边取最大，再取 x/y 的最大）。
+// 一次配对的坐标偏差（各边取最大，再取 x/y 的最大）
 double cornerDistance(double rx1, double ry1, double rx2, double ry2,
                       double gx1, double gy1, double gx2, double gy2) {
     const double dx = std::max(std::fabs(rx1 - gx1), std::fabs(rx2 - gx2));
@@ -135,25 +105,7 @@ double cornerDistance(double rx1, double ry1, double rx2, double ry2,
     return std::max(dx, dy);
 }
 
-/// 比对检测框。
-///
-/// 配对方式：**按坐标最近邻 + 每个实际框只能用一次**，配对后逐对严格
-/// 校验类别、置信度、坐标容差。
-///
-/// 为什么不能「两边都按置信度降序，第 i 个对第 i 个」：
-/// 两侧的 confidence 都是 4 位小数（`round(score, 4)`），实测有大量几乎
-/// 相等的并列框（差 1e-4 量级）。并列框谁在前取决于图内 NMS 的输出次序，
-/// 而输入张量只要差 1 LSB（两边都落在 2/255 容差内），NMS 的并列次序就
-/// 可能互换 —— 逐位配对会报出上百 px 的**假偏差**（实测 166.7px，而同一
-/// 批框的中位偏差只有 0.043px）。这类互换不携带任何信息，拿它判失败是误报。
-///
-/// 为什么最近邻配对不会掩盖真问题：
-///   - 框数仍先按总数比对，不等直接判失败；
-///   - 「唯一使用」保证不会把同一个实际框重复配给多个参考框，
-///     所以漏检/多检都会变成「有参考框配不上」；
-///   - 配对后仍逐对检查类别、|Δconf|、坐标容差。「所有框整体偏移」这种
-///     真 bug 下，每个参考框的**最近**候选也偏了同样的量，每一对都仍会
-///     超差。最近邻配对只解决并列歧义，不放松任何容差。
+// 比对检测框
 bool compareBoxes(const QVector<RefBox>& expected, const QVector<Detection>& actual,
                   double boxTolerance, double scoreTolerance, QString* report) {
     QStringList lines;
@@ -164,7 +116,6 @@ bool compareBoxes(const QVector<RefBox>& expected, const QVector<Detection>& act
         lines << QStringLiteral("    框数不一致：期望 %1，实际 %2").arg(expected.size()).arg(actual.size());
     }
 
-    // 按参考框的置信度降序处理，让配对顺序可复现（贪心 + 固定顺序 = 确定）。
     QVector<int> refOrder(expected.size());
     for (int i = 0; i < expected.size(); ++i) refOrder[i] = i;
     std::stable_sort(refOrder.begin(), refOrder.end(), [&expected](int a, int b) {
@@ -175,7 +126,7 @@ bool compareBoxes(const QVector<RefBox>& expected, const QVector<Detection>& act
     double worstBox = 0.0;
     double worstScore = 0.0;
     int unmatchedRefs = 0;
-    int crossMatches = 0;  // 配到的不是同位下标 —— 并列互换的个数
+    int crossMatches = 0;
 
     for (const int refIndex : refOrder) {
         const RefBox& ref = expected.at(refIndex);
@@ -198,8 +149,6 @@ bool compareBoxes(const QVector<RefBox>& expected, const QVector<Detection>& act
         used[best] = true;
         if (best != refIndex) ++crossMatches;
         const Detection& got = actual.at(best);
-        // 最坏偏差按**配对后**统计 —— 用同下标统计会把并列互换算成
-        // 上百 px 的假偏差。
         worstBox = std::max(worstBox, bestDistance);
         worstScore = std::max(worstScore, std::fabs(ref.confidence - got.confidence));
         if (ref.className != got.className) {
@@ -242,25 +191,18 @@ bool compareBoxes(const QVector<RefBox>& expected, const QVector<Detection>& act
     return ok;
 }
 
-/// 单个样本的结论。三态而不是 bool —— 「没比成」和「比出超差」必须分开。
 enum class SampleVerdict {
-    InTolerance,   ///< 通过
-    OutOfTolerance,///< 真·数值不一致
-    Blocked,       ///< 压根没法对拍（如缺 GDCM 解不了 .dcm）
+    InTolerance,
+    OutOfTolerance,
+    Blocked,
 };
 
-/// 比对单个样本。
-///
-/// ⚠️ `decodeImage` 对无法解码的格式会**抛** `DecodeError`。缺 GDCM 时
-///    `.dcm` 必然抛，而 `DecodeError` 不是 `std::exception` 子类，直接往外
-///    传播会变成 `std::terminate` —— 实测一个 `.dcm` 样本就把整轮对拍
-///    带崩（abort 134），前面已经跑完的样本结果全丢。所以这里必须兜住。
+// 比对单个样本
 SampleVerdict checkSample(const Golden& golden, double tensorTolerance, double boxTolerance,
                           double scoreTolerance, const QString& modelPath,
                           double confThreshold) {
     out() << QStringLiteral("  样本：%1").arg(QFileInfo(golden.imagePath).fileName()) << Qt::endl;
 
-    // --- 1) 预处理 ---
     QFile imageFile(golden.imagePath);
     if (!imageFile.open(QIODevice::ReadOnly)) {
         err() << QStringLiteral("  读不了原图：%1").arg(golden.imagePath) << Qt::endl;
@@ -316,7 +258,6 @@ SampleVerdict checkSample(const Golden& golden, double tensorTolerance, double b
               << Qt::endl;
     }
 
-    // --- 2) 检测框 ---
     const QVector<RefBox> expected = refBoxes(golden.meta);
     if (expected.isEmpty()) {
         out() << QStringLiteral("    · 样本不含检测框（只对拍了预处理）") << Qt::endl;
@@ -338,7 +279,7 @@ SampleVerdict checkSample(const Golden& golden, double tensorTolerance, double b
     return (ok && boxesOk) ? SampleVerdict::InTolerance : SampleVerdict::OutOfTolerance;
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -352,7 +293,6 @@ int main(int argc, char** argv) {
         QStringLiteral("gold-dir"),
         QStringLiteral("黄金样本目录，或单个样本目录（含 meta.json）"),
         QStringLiteral("[gold-dir]"));
-    // --gold 是文档里承诺的写法，同时保留位置参数便于 shell 补全。
     const QCommandLineOption goldOption(
         QStringLiteral("gold"),
         QStringLiteral("黄金样本目录（等价于位置参数）"), QStringLiteral("dir"));
@@ -376,7 +316,6 @@ int main(int argc, char** argv) {
     parser.addOptions({toleranceOption, boxOption, scoreOption, modelOption, confOption});
     parser.process(app);
 
-    // --gold 优先，其次位置参数。
     QString root = parser.value(goldOption);
     if (root.isEmpty() && !parser.positionalArguments().isEmpty())
         root = parser.positionalArguments().first();
@@ -395,8 +334,6 @@ int main(int argc, char** argv) {
         parser.isSet(QStringLiteral("score-tolerance")) ? parser.value(scoreOption).toDouble() : kScoreTolerance;
     const QString modelPath = parser.value(modelOption);
 
-    // 收集样本：给定目录若是单样本（直接有 meta.json），就用它；
-    // 否则把每个子目录当成一个样本。
     QVector<Golden> samples;
     if (QFileInfo::exists(root + QStringLiteral("/meta.json"))) {
         samples.append({root,
@@ -442,12 +379,6 @@ int main(int argc, char** argv) {
         sample.canvasH = size.value(QStringLiteral("canvas_h")).toInt();
         sample.imgW = size.value(QStringLiteral("img_w")).toInt();
         sample.imgH = size.value(QStringLiteral("img_h")).toInt();
-        // 原图路径：优先 meta **顶层**的绝对路径；否则用样本目录里的 image.*。
-        //
-        // ⚠️ `image_path` 是 meta 的顶层字段，**不在** `size` 子对象里 ——
-        //    dump_golden.py 就是这么写的。曾经误从 `size` 里取，导致真实
-        //    样本一律报「找不到原图」，而合成样本（把 image_path 塞进 size）
-        //    恰好能过，于是这个错配一直没被发现。两处都读，兼容旧样本。
         sample.imagePath = sample.meta.value(QStringLiteral("image_path")).toString();
         if (sample.imagePath.isEmpty()) {
             sample.imagePath = size.value(QStringLiteral("image_path")).toString();
@@ -481,8 +412,6 @@ int main(int argc, char** argv) {
     }
 
     out() << Qt::endl;
-    // 「数值超差」和「没法对拍」必须分开报：缺 GDCM 时 .dcm 解不了，
-    // 那不是数值不一致，但也不能当成通过 —— 它压根没比过。
     const int compared = checked - blocked;
     if (failed == 0 && blocked == 0) {
         out() << QStringLiteral("对拍通过：%1 个样本全部在容差内").arg(checked) << Qt::endl;

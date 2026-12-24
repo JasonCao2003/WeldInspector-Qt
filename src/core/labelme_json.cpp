@@ -12,26 +12,20 @@
 namespace weld {
 namespace {
 
-/// 四舍五入到 n 位小数。
+// 四舍五入到 n 位小数
 double roundTo(double value, int digits) {
     const double factor = std::pow(10.0, digits);
     return std::round(value * factor) / factor;
 }
 
-/// 每个 shape 上承载「非布尔元数据」的扩展键。labelme 忽略未知键，我们
-/// 自己的 `readLabelme` 把它并回 `flags`。
 constexpr const char* kWeldMetaKey = "weld";
 
-/// 这个键在业务上就是个布尔开关（其余一律当元数据）。
+// 这个键在业务上就是个布尔开关（其余一律当元数据）
 bool isBooleanFlagKey(const QString& key) {
     return key == QLatin1String("is_over_limit");
 }
 
-/// 把一条字段分别写进 `flags`（仅布尔）与 `weld`（其余）。
-///
-/// ⚠️ labelme 对 `flags` 的类型要求是 `str -> bool`，写进字符串 / 数字
-///    会让它拒绝加载整份文件：`flags must be dict of str to bool`。
-///    所以**只有**真布尔与已知的布尔开关进 flags，其余全部挪进 weld。
+// 把一条字段分别写进 flags（仅布尔）与 weld（其余）
 void putField(QJsonObject& flags, QJsonObject& weld, const QString& key,
               const QVariant& value) {
     if (!value.isValid() || value.isNull() || key.isEmpty()) return;
@@ -49,7 +43,7 @@ void putField(QJsonObject& flags, QJsonObject& weld, const QString& key,
         weld.insert(key, value.toString());
 }
 
-/// 读 shape 时把 `weld` 扩展对象并回 `flags`（读侧的回填）。
+// 读 shape 时把 weld 扩展对象并回 flags（读侧的回填）
 QVariantMap mergedFlags(const QJsonObject& shape) {
     QVariantMap flags = shape.value(QStringLiteral("flags")).toObject().toVariantMap();
     const QJsonObject weld = shape.value(QString::fromLatin1(kWeldMetaKey)).toObject();
@@ -59,7 +53,7 @@ QVariantMap mergedFlags(const QJsonObject& shape) {
     return flags;
 }
 
-}  // namespace
+}
 
 QJsonObject buildLabelme(const QString& imagePath, int width, int height,
                          const QVector<QVariantMap>& defects, bool includeDeleted) {
@@ -106,7 +100,6 @@ QJsonObject buildLabelme(const QString& imagePath, int width, int height,
         shape.insert(QStringLiteral("description"), QJsonValue());
         shape.insert(QStringLiteral("shape_type"), QLatin1String(kShapeRectangle));
         shape.insert(QStringLiteral("flags"), flags);
-        // 非布尔元数据放扩展对象；为空时不写，保持文件干净。
         if (!weld.isEmpty()) shape.insert(QString::fromLatin1(kWeldMetaKey), weld);
         shapes.append(shape);
     }
@@ -116,7 +109,7 @@ QJsonObject buildLabelme(const QString& imagePath, int width, int height,
     payload.insert(QStringLiteral("flags"), QJsonObject());
     payload.insert(QStringLiteral("shapes"), shapes);
     payload.insert(QStringLiteral("imagePath"), imagePath);
-    payload.insert(QStringLiteral("imageData"), QJsonValue());  // base64 由 labelme 自己补
+    payload.insert(QStringLiteral("imageData"), QJsonValue());
     payload.insert(QStringLiteral("imageHeight"), height);
     payload.insert(QStringLiteral("imageWidth"), width);
     return payload;
@@ -125,7 +118,6 @@ QJsonObject buildLabelme(const QString& imagePath, int width, int height,
 QString writeLabelme(const QJsonObject& payload, const QString& path) {
     const QString target = QFileInfo(path).absoluteFilePath();
     QDir().mkpath(QFileInfo(target).absolutePath());
-    // QSaveFile：写临时文件再原子改名，中途失败不会留下半个 JSON。
     QSaveFile file(target);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return {};
     file.write(QJsonDocument(payload).toJson(QJsonDocument::Indented));
@@ -149,8 +141,6 @@ QVector<LabelmeShape> readLabelme(const QString& path) {
         const QJsonArray points = shape.value(QStringLiteral("points")).toArray();
         if (points.size() < 2) continue;
 
-        // 取所有点的包围盒：既兼容标准 rectangle（两个角点），
-        // 也兼容退化 polygon（多顶点）。
         bool hasPoint = false;
         double xMin = 0, yMin = 0, xMax = 0, yMax = 0;
         for (const QJsonValue& value : points) {
@@ -186,4 +176,4 @@ QVector<LabelmeShape> readLabelme(const QString& path) {
     return results;
 }
 
-}  // namespace weld
+}

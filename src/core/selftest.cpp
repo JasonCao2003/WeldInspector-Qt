@@ -23,29 +23,16 @@
 #include "core/aaclip.h"
 #include "db/database.h"
 
-// ⚠️ 这里刻意**不 include GDCM 头文件**：自检的 DICOM 探针片是手写字节
-//    构造的（见 buildProbeDicom），与 GDCM 版本无关。这样自检这条链路
-//    不会因为目标平台的 GDCM 版本（UOS V20 是 2.6、Arch 是 3.2）而编译失败。
-//    真正需要 GDCM 头文件的只有 decode.cpp。
 
 namespace weld {
 namespace {
 
-/// Linux 产物的 glibc 下限（PRD NFR-4：glibc ≥ 2.28）。
-///
-/// ⚠️ 这只是**两道门槛里的第一道**。另一道是 libstdc++（GLIBCXX/CXXABI）：
-///    Qt 6.5 官方二进制要 CXXABI_1.3.11、GDCM 要高到 GLIBCXX_3.4.26，
-///    而 CentOS 8 / Debian 10 世代的 libstdc++ 只到 GLIBCXX_3.4.25。
-///    所以产物必须「基座 glibc 2.28 + GDCM 用 GCC 8 自建」同时满足；
-///    这条离线核查由 scripts/check-glibc-baseline.sh 在打包时把关，
-///    运行时这个检查只能验 glibc 一侧。
 constexpr int kMinGlibcMajor = 2;
 constexpr int kMinGlibcMinor = 28;
 
-/// 取 glibc 版本 (major, minor)；非 glibc 或读不到返回 false。
+// 取 glibc 版本 (major, minor)；非 glibc 或读不到返回 false
 bool glibcVersion(int* major, int* minor) {
 #if defined(Q_OS_LINUX) && defined(__GLIBC__)
-    // 直接问运行时，比任何字符串启发式都可靠。
     *major = __GLIBC__;
     *minor = __GLIBC_MINOR__;
     return true;
@@ -113,20 +100,12 @@ Check checkInferBackend() {
                     .arg(onnxRuntimeVersion(), accelerated.join(QStringLiteral(", ")))};
     }
 
-    // ⚠️ 只有 CPU 是**正常状态**，但要说清代价 —— 用户需要知道为什么慢。
     return {QStringLiteral("推理后端"), true,
             QStringLiteral("%1，仅 CPU（CPU 推理约 2.5~3 秒/张；需要 GPU 请换装 CUDA 版本）")
                 .arg(onnxRuntimeVersion())};
 }
 
-/// 真解一张 DICOM —— 这是唯一可靠的判据。
-///
-/// 只看「库在不在」抓不到「GDCM 编进来了但缺 JPEG2000 codec」这种问题：
-/// 未压缩的片子照样能解，直到现场来一张压缩片才炸。
-///
-/// 探针片由 buildProbeDicom() **手写字节**构造（不依赖 GDCM 版本，
-/// 详见 core/dicom_probe.h 里那四个坑的说明），再真解一遍，
-/// 至少验证「DICOM 读路径完整可用」。
+// 真解一张 DICOM —— 这是唯一可靠的判据
 Check checkCompressedDicom() {
 #if !WELD_HAVE_GDCM
     return {QStringLiteral("压缩 DICOM 解码"), false,
@@ -134,10 +113,6 @@ Check checkCompressedDicom() {
                            "请安装 GDCM（Arch: sudo pacman -S gdcm）后重新编译"),
             true};
 #else
-    // 探针片手写字节构造（不用 GDCM 的 writer —— 2.6 与 3.2 的 writer API
-    // 差异极大，而目标平台两者都有；手写字节与 GDCM 版本无关）。
-    // ⚠️ 手写 DICOM 的四个坑（UL 是短 VR / 补齐字节要计入长度 /
-    //    (0002,0001) 与 (0008,0018) 必填）全部记在 core/dicom_probe.h。
     const QByteArray dcm = buildProbeDicom();
 
     try {
@@ -146,7 +121,6 @@ Check checkCompressedDicom() {
             return {QStringLiteral("压缩 DICOM 解码"), false,
                     QStringLiteral("解码结果为空"), true};
         }
-        // 校验灰度不是恒定值 —— 恒定值说明 VOI 变换把动态范围压平了。
         int low = 255;
         int high = 0;
         for (int y = 0; y < decoded.image.height(); ++y) {
@@ -192,8 +166,6 @@ Check checkModel(const AppPaths& paths, Database* db) {
 
     const QString found = paths.findAnyOnnx(configured);
     if (found.isEmpty()) {
-        // 模型**不随程序包分发**（393MB），所以「还没装模型」是正常状态，
-        // 不是故障。给出可执行的下一步，而不是只报「没找到」。
         return {QStringLiteral("模型权重"), false,
                 QStringLiteral("未安装。已查找：%1、%2。用 --install-model <URL|路径> 安装，"
                                "或在「设置 → 模型管理」导入")
@@ -233,7 +205,6 @@ Check checkDataDir(const AppPaths& paths) {
 }
 
 Check checkFont() {
-    // 自检会在没有 QApplication 的环境下跑（CLI 路径），所以先确保字体库可用。
     const QStringList families = QFontDatabase::families();
     static const QStringList preferred = {
         QStringLiteral("Microsoft YaHei"), QStringLiteral("微软雅黑"),
@@ -244,7 +215,6 @@ Check checkFont() {
         if (families.contains(family, Qt::CaseInsensitive))
             return {QStringLiteral("中文字体"), true, family};
     }
-    // 随包字体：注册后字体库才看得到。
     const QString fontDir = AppPaths::resourcePath(QStringLiteral("assets/fonts"));
     QDir dir(fontDir);
     if (dir.exists()) {
@@ -267,7 +237,7 @@ Check checkFont() {
                      dir.exists() ? QStringLiteral("是") : QStringLiteral("否"))};
 }
 
-}  // namespace
+}
 
 QVector<Check> runSelftest(const AppPaths& paths, Database* db) {
     QVector<Check> checks;
@@ -364,4 +334,4 @@ int selftestExitCode(const QVector<Check>& checks) {
     return 0;
 }
 
-}  // namespace weld
+}
